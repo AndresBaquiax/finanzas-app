@@ -304,6 +304,29 @@ class SettingsScreen extends StatelessWidget {
                     store.updateSettings(settings.copyWith(isDarkMode: v));
                   },
                 ),
+                const Divider(height: 1),
+                ListTile(
+                  dense: true,
+                  leading: Icon(
+                    Icons.date_range_rounded,
+                    color: context.palette.accent,
+                    size: 19,
+                  ),
+                  title: const Text(
+                    'Mes financiero / Fechas de corte',
+                    style: TextStyle(fontWeight: FontWeight.w600, fontSize: 13),
+                  ),
+                  subtitle: Text(
+                    settings.periodMode == 'cutoff_cycle'
+                        ? 'Ciclo entre cortes (Día ${settings.financialCutoffDay})'
+                        : settings.periodMode == 'custom_range'
+                        ? 'Rango de fechas personalizado'
+                        : 'Mes calendario (Día 1 a fin de mes)',
+                    style: const TextStyle(fontSize: 11.5),
+                  ),
+                  trailing: const Icon(Icons.chevron_right_rounded, size: 20),
+                  onTap: () => _showFinancialPeriodDialog(context),
+                ),
               ],
             ),
           ),
@@ -366,6 +389,127 @@ class SettingsScreen extends StatelessWidget {
       ),
     );
       },
+    );
+  }
+
+  void _showFinancialPeriodDialog(BuildContext context) {
+    final s = store.settings;
+    String mode = s.periodMode;
+    int cutoffDay = s.financialCutoffDay;
+    DateTimeRange customRange =
+        (s.customPeriodStart != null && s.customPeriodEnd != null)
+        ? DateTimeRange(start: s.customPeriodStart!, end: s.customPeriodEnd!)
+        : store.activeDateRange;
+
+    showDialog(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setState) => AlertDialog(
+          title: const Text(
+            'Mes financiero y fechas',
+            style: TextStyle(fontSize: 16),
+          ),
+          content: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                SizedBox(
+                  width: double.infinity,
+                  child: SegmentedButton<String>(
+                    showSelectedIcon: false,
+                    segments: const [
+                      ButtonSegment(
+                        value: 'calendar_month',
+                        label: Text('Mes'),
+                      ),
+                      ButtonSegment(
+                        value: 'cutoff_cycle',
+                        label: Text('Corte'),
+                      ),
+                      ButtonSegment(
+                        value: 'custom_range',
+                        label: Text('Rango'),
+                      ),
+                    ],
+                    selected: {mode},
+                    onSelectionChanged: (v) => setState(() => mode = v.first),
+                  ),
+                ),
+                const SizedBox(height: 12),
+                if (mode == 'calendar_month')
+                  const Text(
+                    'Del 1 al último día de cada mes.',
+                    style: TextStyle(fontSize: 12),
+                  )
+                else if (mode == 'cutoff_cycle') ...[
+                  Text(
+                    'Día de corte mensual: Día $cutoffDay',
+                    style: const TextStyle(
+                      fontSize: 12.5,
+                      fontWeight: FontWeight.w700,
+                    ),
+                  ),
+                  const SizedBox(height: 8),
+                  Wrap(
+                    spacing: 5,
+                    runSpacing: 5,
+                    children: List.generate(31, (i) {
+                      final d = i + 1;
+                      final sel = d == cutoffDay;
+                      return ChoiceChip(
+                        label: Text('$d'),
+                        selected: sel,
+                        selectedColor: context.palette.accentFill,
+                        labelStyle: TextStyle(
+                          fontSize: 11,
+                          color: sel ? Colors.white : null,
+                        ),
+                        onSelected: (_) => setState(() => cutoffDay = d),
+                      );
+                    }),
+                  ),
+                ] else
+                  OutlinedButton.icon(
+                    onPressed: () async {
+                      final picked = await showDateRangePicker(
+                        context: ctx,
+                        firstDate: DateTime(2020),
+                        lastDate: DateTime(2035),
+                        initialDateRange: customRange,
+                      );
+                      if (picked != null) {
+                        setState(() => customRange = picked);
+                      }
+                    },
+                    icon: const Icon(Icons.date_range_outlined, size: 17),
+                    label: Text(
+                      '${customRange.start.day}/${customRange.start.month}/${customRange.start.year} - ${customRange.end.day}/${customRange.end.month}/${customRange.end.year}',
+                    ),
+                  ),
+              ],
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(ctx),
+              child: const Text('Cancelar'),
+            ),
+            FilledButton(
+              onPressed: () {
+                store.updatePeriodConfig(
+                  mode: mode,
+                  financialCutoffDay: cutoffDay,
+                  customStart: customRange.start,
+                  customEnd: customRange.end,
+                );
+                Navigator.pop(ctx);
+              },
+              child: const Text('Guardar'),
+            ),
+          ],
+        ),
+      ),
     );
   }
 

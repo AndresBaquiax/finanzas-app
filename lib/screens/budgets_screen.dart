@@ -5,6 +5,7 @@ import '../models/category_model.dart';
 import '../services/finance_store.dart';
 import '../theme/app_theme.dart';
 import '../utils/formatters.dart';
+import '../widgets/period_selector_bar.dart';
 import 'settings_screen.dart';
 
 class BudgetsScreen extends StatefulWidget {
@@ -154,6 +155,8 @@ class _BudgetsScreenState extends State<BudgetsScreen> {
           : ListView(
               padding: const EdgeInsets.fromLTRB(14, 12, 14, 88),
               children: [
+                PeriodSelectorBar(store: store),
+                const SizedBox(height: 10),
                 SizedBox(
                   width: double.infinity,
                   child: SegmentedButton<String>(
@@ -212,7 +215,10 @@ class _BudgetsScreenState extends State<BudgetsScreen> {
     String currency,
   ) {
     final store = widget.store;
-    final spent = store.calculateBudgetSpent(budget);
+    final spent = store.calculateBudgetSpent(
+      budget,
+      range: store.activeDateRange,
+    );
     final limit = budget.monthlyLimit;
     final exceeded = spent > limit;
     final remaining = limit - spent;

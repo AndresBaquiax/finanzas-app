@@ -1,5 +1,6 @@
 import 'dart:convert';
 import 'package:flutter/foundation.dart';
+import 'package:flutter/material.dart' show DateTimeRange;
 import 'package:flutter/services.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import '../models/account_model.dart';
@@ -49,6 +50,7 @@ class FinanceStore extends ChangeNotifier {
     userName: 'Mi Cuenta',
     userEmail: '',
   );
+  int _periodOffset = 0;
 
   bool get initialized => _initialized;
   List<AccountModel> get accounts => _accounts;
@@ -73,6 +75,200 @@ class FinanceStore extends ChangeNotifier {
   bool get hasNotificationListenerAccess => _hasNotificationListenerAccess;
   bool get hasSmsPermission => _hasSmsPermission;
   UserSettingsModel get settings => _settings;
+  int get periodOffset => _periodOffset;
+
+  DateTimeRange get activeDateRange =>
+      computePeriodRange(offset: _periodOffset);
+
+  int _daysInMonth(int year, int month) => DateTime(year, month + 1, 0).day;
+
+  DateTimeRange computePeriodRange({int offset = 0, DateTime? reference}) {
+    final now = reference ?? DateTime.now();
+    final today = DateTime(now.year, now.month, now.day);
+
+    if (_settings.periodMode == 'custom_range' &&
+        _settings.customPeriodStart != null &&
+        _settings.customPeriodEnd != null) {
+      final rawStart = _settings.customPeriodStart!;
+      final rawEnd = _settings.customPeriodEnd!;
+      var start = DateTime(rawStart.year, rawStart.month, rawStart.day);
+      var end = DateTime(
+        rawEnd.year,
+        rawEnd.month,
+        rawEnd.day,
+        23,
+        59,
+        59,
+        999,
+      );
+      if (end.isBefore(start)) {
+        end = DateTime(start.year, start.month, start.day, 23, 59, 59, 999);
+      }
+      return DateTimeRange(start: start, end: end);
+    }
+
+    if (_settings.periodMode == 'cutoff_cycle') {
+      return computeCutoffCycleRange(
+        _settings.financialCutoffDay,
+        offset: offset,
+        reference: today,
+      );
+    }
+
+    return computeCalendarMonthRange(offset: offset, reference: today);
+  }
+
+  DateTimeRange computeCutoffCycleRange(
+    int cutoffDay, {
+    int offset = 0,
+    DateTime? reference,
+  }) {
+    final now = reference ?? DateTime.now();
+    final today = DateTime(now.year, now.month, now.day);
+    final cutoff = cutoffDay.clamp(1, 31);
+    final clampedTodayCutoff = cutoff.clamp(
+      1,
+      _daysInMonth(today.year, today.month),
+    );
+    final baseMonthOffset = today.day >= clampedTodayCutoff ? 0 : -1;
+    final totalMonthOffset = baseMonthOffset + offset;
+
+    final startMonth = DateTime(
+      today.year,
+      today.month + totalMonthOffset,
+      1,
+    );
+    final startDay = cutoff.clamp(
+      1,
+      _daysInMonth(startMonth.year, startMonth.month),
+    );
+    final start = DateTime(startMonth.year, startMonth.month, startDay);
+
+    final nextMonth = DateTime(startMonth.year, startMonth.month + 1, 1);
+    final nextDay = cutoff.clamp(
+      1,
+      _daysInMonth(nextMonth.year, nextMonth.month),
+    );
+    final nextCycleStart = DateTime(nextMonth.year, nextMonth.month, nextDay);
+    final endDay = nextCycleStart.subtract(const Duration(days: 1));
+    final end = DateTime(
+      endDay.year,
+      endDay.month,
+      endDay.day,
+      23,
+      59,
+      59,
+      999,
+    );
+    return DateTimeRange(start: start, end: end);
+  }
+
+  DateTimeRange computeCalendarMonthRange({
+    int offset = 0,
+    DateTime? reference,
+  }) {
+    final now = reference ?? DateTime.now();
+    final today = DateTime(now.year, now.month, now.day);
+    final targetMonth = DateTime(today.year, today.month + offset, 1);
+    final start = DateTime(targetMonth.year, targetMonth.month, 1);
+    final lastDay = DateTime(targetMonth.year, targetMonth.month + 1, 0);
+    final end = DateTime(
+      lastDay.year,
+      lastDay.month,
+      lastDay.day,
+      23,
+      59,
+      59,
+      999,
+    );
+    return DateTimeRange(start: start, end: end);
+  }
+
+  bool isDateInRange(DateTime date, DateTimeRange range) {
+    return !date.isBefore(range.start) && !date.isAfter(range.end);
+  }
+
+  DateTime? scheduledDateInRange(int dayOfMonth, DateTimeRange range) {
+    final startDay = DateTime(
+      range.start.year,
+      range.start.month,
+      range.start.day,
+    );
+    final endDay = DateTime(range.end.year, range.end.month, range.end.day);
+    var m = DateTime(range.start.year, range.start.month, 1);
+    final endMonth = DateTime(range.end.year, range.end.month, 1);
+
+    while (!m.isAfter(endMonth)) {
+      final d = dayOfMonth.clamp(1, _daysInMonth(m.year, m.month));
+      final candidate = DateTime(m.year, m.month, d);
+      if (!candidate.isBefore(startDay) && !candidate.isAfter(endDay)) {
+        return candidate;
+      }
+      m = DateTime(m.year, m.month + 1, 1);
+    }
+    return null;
+  }
+
+  String periodKeyForDay(int dayOfMonth, DateTimeRange range) {
+    final dt = scheduledDateInRange(dayOfMonth, range) ?? range.start;
+    return '${dt.year}-${dt.month.toString().padLeft(2, '0')}';
+  }
+
+  bool isRecurringQuincenaDoneInRange(
+    RecurringPaymentModel rec,
+    DateTimeRange range,
+  ) {
+    return rec.lastQuincenaYearMonth ==
+        periodKeyForDay(rec.quincenaDay, range);
+  }
+
+  bool isRecurringDebitedInRange(
+    RecurringPaymentModel rec,
+    DateTimeRange range,
+  ) {
+    return rec.lastDebitedYearMonth == periodKeyForDay(rec.billingDay, range);
+  }
+
+  bool isRecurringFullyDoneInRange(
+    RecurringPaymentModel rec,
+    DateTimeRange range,
+  ) {
+    if (rec.isBiweeklySalary) {
+      return isRecurringQuincenaDoneInRange(rec, range) &&
+          isRecurringDebitedInRange(rec, range);
+    }
+    return isRecurringDebitedInRange(rec, range);
+  }
+
+  void shiftPeriod(int delta) {
+    _periodOffset += delta;
+    notifyListeners();
+  }
+
+  void resetPeriodOffset() {
+    if (_periodOffset == 0) return;
+    _periodOffset = 0;
+    notifyListeners();
+  }
+
+  Future<void> updatePeriodConfig({
+    required String mode,
+    int? financialCutoffDay,
+    DateTime? customStart,
+    DateTime? customEnd,
+  }) async {
+    _settings = _settings.copyWith(
+      periodMode: mode,
+      financialCutoffDay: financialCutoffDay ?? _settings.financialCutoffDay,
+      customPeriodStart: customStart,
+      customPeriodEnd: customEnd,
+      clearCustomPeriod: mode != 'custom_range',
+    );
+    _periodOffset = 0;
+    _processDueRecurringPayments();
+    notifyListeners();
+    await _persistSettings();
+  }
 
   List<CategoryModel> get expenseCategories => _expenseCategories;
   List<CategoryModel> get incomeCategories => _incomeCategories;
@@ -266,6 +462,95 @@ class FinanceStore extends ChangeNotifier {
     }
 
     _transactions.sort((a, b) => b.date.compareTo(a.date));
+    _migrateLegacyDualCurrencyBalances();
+  }
+
+  void _migrateLegacyDualCurrencyBalances({bool persist = true}) {
+    final rate = _settings.usdToGtqRate;
+    bool changed = false;
+
+    for (var i = 0; i < _accounts.length; i++) {
+      final acc = _accounts[i];
+      if (acc.type != AccountType.credit ||
+          !acc.isDualCurrency ||
+          acc.dualBalancesMigrated) {
+        continue;
+      }
+
+      if (acc.currentBalanceUsd > 0 || acc.currentBalance <= 0.01) {
+        _accounts[i] = acc.copyWith(dualBalancesMigrated: true);
+        changed = true;
+        continue;
+      }
+
+      // If there were already explicit USD card payments recorded, consider migrated
+      final hasUsdPayments = _transactions.any(
+        (tx) =>
+            tx.targetAccountId == acc.id &&
+            tx.categoryId == 'transfer_card_payment' &&
+            tx.originalCurrency == 'USD',
+      );
+      if (hasUsdPayments) {
+        _accounts[i] = acc.copyWith(dualBalancesMigrated: true);
+        changed = true;
+        continue;
+      }
+
+      // Walk unpaid expenses newest-to-oldest up to currentBalance to split out USD debt
+      double runningGtq = 0.0;
+      double migratedUsd = 0.0;
+      double migratedUsdGtq = 0.0;
+      final targetBal = acc.currentBalance;
+
+      for (final tx in _transactions) {
+        if (tx.accountId != acc.id || tx.type != TransactionType.expense) {
+          continue;
+        }
+        if (runningGtq >= targetBal - 0.01) break;
+
+        final txBalContribution = tx.cashbackDeductedFromBalance
+            ? tx.netAmountAfterCashback
+            : tx.amount;
+
+        if (runningGtq + txBalContribution <= targetBal + 0.01) {
+          runningGtq += txBalContribution;
+          if (tx.originalCurrency == 'USD') {
+            migratedUsd += tx.originalAmount;
+            migratedUsdGtq += txBalContribution;
+          }
+        } else {
+          final remaining = (targetBal - runningGtq).clamp(0.0, txBalContribution);
+          runningGtq += remaining;
+          if (tx.originalCurrency == 'USD' && txBalContribution > 0) {
+            final ratio = remaining / txBalContribution;
+            migratedUsd += tx.originalAmount * ratio;
+            migratedUsdGtq += remaining;
+          }
+          break;
+        }
+      }
+
+      final nextGtq = (targetBal - migratedUsdGtq).clamp(0.0, double.infinity);
+      final nextTotal = (nextGtq + migratedUsd * rate).clamp(
+        0.0,
+        double.infinity,
+      );
+
+      _accounts[i] = acc.copyWith(
+        currentBalance: nextTotal,
+        currentBalanceGtq: nextGtq,
+        currentBalanceUsd: migratedUsd,
+        dualBalancesMigrated: true,
+      );
+      changed = true;
+    }
+
+    if (changed) {
+      _rebuildAccountIndex();
+      if (persist) {
+        _persistAccounts();
+      }
+    }
   }
 
   Future<void> _persistSettings() async {
@@ -345,7 +630,8 @@ class FinanceStore extends ChangeNotifier {
 
   void _processDueRecurringPayments() {
     final now = DateTime.now();
-    final ym = '${now.year}-${now.month.toString().padLeft(2, '0')}';
+    final today = DateTime(now.year, now.month, now.day);
+    final range = computePeriodRange(offset: 0, reference: now);
     bool changed = false;
 
     for (var i = 0; i < _recurringPayments.length; i++) {
@@ -356,15 +642,22 @@ class FinanceStore extends ChangeNotifier {
 
       if (rec.isBiweeklySalary) {
         // 1. Check Quincena (1st half)
-        if (rec.lastQuincenaYearMonth != ym && now.day >= rec.quincenaDay) {
-          _executeRecurringQuincenaInternal(_recurringPayments[i], now, ym);
+        final qDate = scheduledDateInRange(rec.quincenaDay, range);
+        final qKey = periodKeyForDay(rec.quincenaDay, range);
+        if (qDate != null &&
+            !today.isBefore(qDate) &&
+            rec.lastQuincenaYearMonth != qKey) {
+          _executeRecurringQuincenaInternal(_recurringPayments[i], now, qKey);
           changed = true;
         }
         // 2. Check End of Month (2nd half + Bono - ISR)
         final currentRec = _recurringPayments[i];
-        if (currentRec.lastDebitedYearMonth != ym &&
-            now.day >= currentRec.billingDay) {
-          _executeRecurringDebitInternal(currentRec, now, ym);
+        final bDate = scheduledDateInRange(currentRec.billingDay, range);
+        final bKey = periodKeyForDay(currentRec.billingDay, range);
+        if (bDate != null &&
+            !today.isBefore(bDate) &&
+            currentRec.lastDebitedYearMonth != bKey) {
+          _executeRecurringDebitInternal(currentRec, now, bKey);
           changed = true;
         }
       } else {
@@ -372,9 +665,11 @@ class FinanceStore extends ChangeNotifier {
             rec.lastDebitedYearMonth != null) {
           continue;
         }
-        if (rec.lastDebitedYearMonth == ym) continue;
-        if (now.day >= rec.billingDay) {
-          _executeRecurringDebitInternal(rec, now, ym);
+        final bDate = scheduledDateInRange(rec.billingDay, range);
+        final bKey = periodKeyForDay(rec.billingDay, range);
+        if (bDate == null || rec.lastDebitedYearMonth == bKey) continue;
+        if (!today.isBefore(bDate)) {
+          _executeRecurringDebitInternal(rec, now, bKey);
           changed = true;
         }
       }
@@ -391,17 +686,30 @@ class FinanceStore extends ChangeNotifier {
   void _executeRecurringQuincenaInternal(
     RecurringPaymentModel rec,
     DateTime date,
-    String yearMonth,
-  ) {
+    String yearMonth, {
+    double? overrideAmount,
+    String? overrideAccountId,
+  }) {
+    final targetAccountId = overrideAccountId ?? rec.accountId;
     final rate = rec.currency == 'USD' ? _settings.usdToGtqRate : 1.0;
-    final quincenaAmount = rec.quincenaNetAmount;
+    final recommended = rec.quincenaNetAmount;
+    final quincenaAmount = overrideAmount ?? recommended;
     final convertedAmount = rec.currency == 'USD'
         ? quincenaAmount * rate
         : quincenaAmount;
 
+    String note =
+        'Quincena (50% Salario): ${rec.name} (${quincenaAmount.toStringAsFixed(2)})';
+    if (overrideAmount != null && (overrideAmount - recommended).abs() > 0.01) {
+      final diff = overrideAmount - recommended;
+      final sign = diff >= 0 ? '+' : '-';
+      note =
+          'Quincena: ${rec.name} (Rec. ${recommended.toStringAsFixed(2)} $sign${diff.abs().toStringAsFixed(2)})';
+    }
+
     final tx = TransactionModel(
       id: _genId('tx_rec_q1'),
-      accountId: rec.accountId,
+      accountId: targetAccountId,
       type: TransactionType.income,
       amount: convertedAmount,
       originalAmount: quincenaAmount,
@@ -410,17 +718,18 @@ class FinanceStore extends ChangeNotifier {
       categoryId: rec.categoryId,
       categoryName: rec.categoryName,
       subcategory: rec.subcategory,
-      note:
-          'Quincena (50% Salario): ${rec.name} (${quincenaAmount.toStringAsFixed(2)})',
+      note: note,
       date: date,
       isRecurringGenerated: true,
     );
 
     _transactions.insert(0, tx);
     _applyAccountDelta(
-      rec.accountId,
+      targetAccountId,
       TransactionType.income,
       convertedAmount,
+      currency: rec.currency,
+      originalAmount: quincenaAmount,
     );
 
     final idx = _recurringPayments.indexWhere((r) => r.id == rec.id);
@@ -434,14 +743,18 @@ class FinanceStore extends ChangeNotifier {
   void _executeRecurringDebitInternal(
     RecurringPaymentModel rec,
     DateTime date,
-    String yearMonth,
-  ) {
+    String yearMonth, {
+    double? overrideAmount,
+    String? overrideAccountId,
+  }) {
+    final targetAccountId = overrideAccountId ?? rec.accountId;
     final rate = rec.currency == 'USD' ? _settings.usdToGtqRate : 1.0;
 
     if (rec.isIncome) {
-      final netAmount = rec.isBiweeklySalary
+      final recommended = rec.isBiweeklySalary
           ? rec.endOfMonthNetAmount
           : rec.netEffectiveAmount;
+      final netAmount = overrideAmount ?? recommended;
       final convertedAmount = rec.currency == 'USD'
           ? netAmount * rate
           : netAmount;
@@ -461,6 +774,12 @@ class FinanceStore extends ChangeNotifier {
       if (rec.deductIgss && rec.igssDeduction > 0) {
         details.add('- IGSS ${rec.igssDeduction.toStringAsFixed(2)}');
       }
+      if (overrideAmount != null &&
+          (overrideAmount - recommended).abs() > 0.01) {
+        final diff = overrideAmount - recommended;
+        final sign = diff >= 0 ? '+' : '-';
+        details.add('Ajuste $sign${diff.abs().toStringAsFixed(2)}');
+      }
       final noteSuffix = details.isNotEmpty ? ' (${details.join(' ')})' : '';
       final prefixTitle = rec.isBiweeklySalary
           ? 'Fin de Mes: ${rec.name}'
@@ -468,7 +787,7 @@ class FinanceStore extends ChangeNotifier {
 
       final tx = TransactionModel(
         id: _genId('tx_rec_inc'),
-        accountId: rec.accountId,
+        accountId: targetAccountId,
         type: TransactionType.income,
         amount: convertedAmount,
         originalAmount: netAmount,
@@ -484,9 +803,11 @@ class FinanceStore extends ChangeNotifier {
 
       _transactions.insert(0, tx);
       _applyAccountDelta(
-        rec.accountId,
+        targetAccountId,
         TransactionType.income,
         convertedAmount,
+        currency: rec.currency,
+        originalAmount: netAmount,
       );
     } else if (rec.isTransfer && rec.targetAccountId != null) {
       final convertedAmount = rec.currency == 'USD'
@@ -518,11 +839,15 @@ class FinanceStore extends ChangeNotifier {
           rec.accountId,
           TransactionType.expense,
           convertedAmount,
+          currency: rec.currency,
+          originalAmount: rec.amount,
         );
         _applyAccountDelta(
           rec.targetAccountId!,
           TransactionType.income,
           convertedAmount,
+          currency: rec.currency,
+          originalAmount: rec.amount,
         );
       }
     } else {
@@ -557,14 +882,17 @@ class FinanceStore extends ChangeNotifier {
         isRecurringGenerated: true,
         cashbackEarned: cashbackEarned,
         cashbackPercentUsed: cashbackPercent,
+        cashbackDeductedFromBalance: false,
       );
 
       _transactions.insert(0, tx);
       _applyAccountDelta(
         rec.accountId,
         TransactionType.expense,
-        convertedAmount - cashbackEarned,
+        convertedAmount,
         cashbackDelta: cashbackEarned,
+        currency: rec.currency,
+        originalAmount: rec.amount,
       );
     }
 
@@ -581,6 +909,8 @@ class FinanceStore extends ChangeNotifier {
     TransactionType type,
     double amountInPrimary, {
     double cashbackDelta = 0.0,
+    String currency = 'GTQ',
+    double? originalAmount,
   }) {
     final idx = _accounts.indexWhere((a) => a.id == accountId);
     if (idx == -1) return;
@@ -588,27 +918,36 @@ class FinanceStore extends ChangeNotifier {
 
     AccountModel updated;
     if (acc.type == AccountType.credit) {
-      if (type == TransactionType.expense) {
+      final rate = _settings.usdToGtqRate;
+      final isUsdBucket =
+          acc.isDualCurrency && currency.toUpperCase() == 'USD';
+      final nextCashback = (acc.accumulatedCashback + cashbackDelta).clamp(
+        0.0,
+        double.infinity,
+      );
+
+      if (type == TransactionType.expense || type == TransactionType.income) {
+        final sign = type == TransactionType.expense ? 1.0 : -1.0;
+        var nextGtq = acc.balanceGtq;
+        var nextUsd = acc.currentBalanceUsd;
+
+        if (isUsdBucket) {
+          final usdDelta =
+              originalAmount ?? (rate > 0 ? amountInPrimary / rate : amountInPrimary);
+          nextUsd = (nextUsd + sign * usdDelta).clamp(0.0, double.infinity);
+        } else {
+          nextGtq = (nextGtq + sign * amountInPrimary).clamp(
+            0.0,
+            double.infinity,
+          );
+        }
+
+        final nextTotal = (nextGtq + nextUsd * rate).clamp(0.0, double.infinity);
         updated = acc.copyWith(
-          currentBalance: (acc.currentBalance + amountInPrimary).clamp(
-            0.0,
-            double.infinity,
-          ),
-          accumulatedCashback: (acc.accumulatedCashback + cashbackDelta).clamp(
-            0.0,
-            double.infinity,
-          ),
-        );
-      } else if (type == TransactionType.income) {
-        updated = acc.copyWith(
-          currentBalance: (acc.currentBalance - amountInPrimary).clamp(
-            0.0,
-            double.infinity,
-          ),
-          accumulatedCashback: (acc.accumulatedCashback + cashbackDelta).clamp(
-            0.0,
-            double.infinity,
-          ),
+          currentBalance: nextTotal,
+          currentBalanceGtq: nextGtq,
+          currentBalanceUsd: nextUsd,
+          accumulatedCashback: nextCashback,
         );
       } else {
         updated = acc;
@@ -638,6 +977,7 @@ class FinanceStore extends ChangeNotifier {
     required AccountType type,
     required double initialBalance,
     double? explicitCurrentBalance,
+    double? explicitCurrentBalanceUsd,
     required int colorValue,
     required String emoji,
     required bool isDefault,
@@ -658,20 +998,29 @@ class FinanceStore extends ChangeNotifier {
       isDefault = true;
     }
 
+    final rate = _settings.usdToGtqRate;
+
     if (id != null) {
       final idx = _accounts.indexWhere((a) => a.id == id);
       if (idx != -1) {
         final existing = _accounts[idx];
-        final updatedCurrentBalance =
-            explicitCurrentBalance ??
-            (existing.currentBalance +
-                (initialBalance - existing.initialBalance));
+        final nextUsd = (type == AccountType.credit && isDualCurrency)
+            ? (explicitCurrentBalanceUsd ?? existing.currentBalanceUsd)
+            : 0.0;
+        final nextGtq = explicitCurrentBalance ??
+            (existing.balanceGtq + (initialBalance - existing.initialBalance));
+        final updatedCurrentBalance = (type == AccountType.credit && isDualCurrency)
+            ? (nextGtq + nextUsd * rate)
+            : nextGtq;
+
         _accounts[idx] = existing.copyWith(
           name: name,
           description: description,
           type: type,
           initialBalance: initialBalance,
           currentBalance: updatedCurrentBalance,
+          currentBalanceGtq: nextGtq,
+          currentBalanceUsd: nextUsd,
           colorValue: colorValue,
           emoji: emoji,
           isDefault: isDefault,
@@ -681,6 +1030,7 @@ class FinanceStore extends ChangeNotifier {
           paymentDueDay: paymentDueDay,
           isPaidThisCycle: isPaidThisCycle,
           isDualCurrency: isDualCurrency,
+          dualBalancesMigrated: true,
           hasCashback: hasCashback,
           defaultCashbackPercent: defaultCashbackPercent,
           cashbackRules: List<CashbackRule>.unmodifiable(cashbackRules),
@@ -688,13 +1038,23 @@ class FinanceStore extends ChangeNotifier {
         );
       }
     } else {
+      final nextUsd = (type == AccountType.credit && isDualCurrency)
+          ? (explicitCurrentBalanceUsd ?? 0.0)
+          : 0.0;
+      final nextGtq = explicitCurrentBalance ?? initialBalance;
+      final totalBal = (type == AccountType.credit && isDualCurrency)
+          ? (nextGtq + nextUsd * rate)
+          : nextGtq;
+
       final newAcc = AccountModel(
         id: _genId('acc'),
         name: name,
         description: description,
         type: type,
         initialBalance: initialBalance,
-        currentBalance: explicitCurrentBalance ?? initialBalance,
+        currentBalance: totalBal,
+        currentBalanceGtq: nextGtq,
+        currentBalanceUsd: nextUsd,
         colorValue: colorValue,
         emoji: emoji,
         isDefault: isDefault,
@@ -704,6 +1064,7 @@ class FinanceStore extends ChangeNotifier {
         paymentDueDay: paymentDueDay,
         isPaidThisCycle: isPaidThisCycle,
         isDualCurrency: isDualCurrency,
+        dualBalancesMigrated: true,
         hasCashback: hasCashback,
         defaultCashbackPercent: defaultCashbackPercent,
         cashbackRules: List<CashbackRule>.unmodifiable(cashbackRules),
@@ -740,36 +1101,177 @@ class FinanceStore extends ChangeNotifier {
     await _persistAccounts();
   }
 
-  Future<void> payCreditCardFromAccount({
+  DateTime getLastCutoffDate(AccountModel card, {DateTime? now}) {
+    final ref = now ?? DateTime.now();
+    final cutoff = card.cutoffDay.clamp(1, 31);
+    final thisMonthDay = cutoff.clamp(1, _daysInMonth(ref.year, ref.month));
+    if (ref.day >= thisMonthDay) {
+      return DateTime(ref.year, ref.month, thisMonthDay, 23, 59, 59, 999);
+    }
+    final prevMonth = DateTime(ref.year, ref.month - 1, 1);
+    final prevDay = cutoff.clamp(
+      1,
+      _daysInMonth(prevMonth.year, prevMonth.month),
+    );
+    return DateTime(
+      prevMonth.year,
+      prevMonth.month,
+      prevDay,
+      23,
+      59,
+      59,
+      999,
+    );
+  }
+
+  ({double gtq, double usd}) getCardCutoffBalances(
+    AccountModel card, {
+    DateTime? now,
+  }) {
+    if (card.type != AccountType.credit) {
+      return (gtq: 0.0, usd: 0.0);
+    }
+    final lastCutoff = getLastCutoffDate(card, now: now);
+    var postCutoffGtq = 0.0;
+    var postCutoffUsd = 0.0;
+
+    for (final tx in _transactions) {
+      if (tx.accountId != card.id || tx.type != TransactionType.expense) {
+        continue;
+      }
+      if (!tx.date.isAfter(lastCutoff)) continue;
+      if (card.isDualCurrency && tx.originalCurrency == 'USD') {
+        postCutoffUsd += tx.originalAmount;
+      } else {
+        postCutoffGtq += tx.amount;
+      }
+    }
+
+    final cutoffGtq = (card.balanceGtq - postCutoffGtq).clamp(
+      0.0,
+      card.balanceGtq,
+    );
+    final cutoffUsd = (card.currentBalanceUsd - postCutoffUsd).clamp(
+      0.0,
+      card.currentBalanceUsd,
+    );
+    return (gtq: cutoffGtq, usd: cutoffUsd);
+  }
+
+  Future<void> liquidateCardCashback(String creditAccountId) async {
+    final idx = _accounts.indexWhere((a) => a.id == creditAccountId);
+    if (idx == -1) return;
+    final acc = _accounts[idx];
+    if (acc.type != AccountType.credit || acc.accumulatedCashback <= 0) return;
+
+    final totalCashback = acc.accumulatedCashback;
+    final rate = _settings.usdToGtqRate;
+    var gtqBal = acc.balanceGtq;
+    var usdBal = acc.currentBalanceUsd;
+    var remaining = totalCashback;
+
+    final usedForGtq = remaining.clamp(0.0, gtqBal);
+    gtqBal -= usedForGtq;
+    remaining -= usedForGtq;
+
+    if (remaining > 0.001 && acc.isDualCurrency && usdBal > 0 && rate > 0) {
+      final remainingUsd = remaining / rate;
+      final usedForUsd = remainingUsd.clamp(0.0, usdBal);
+      usdBal -= usedForUsd;
+    }
+
+    final newTotal = (gtqBal + usdBal * rate).clamp(0.0, double.infinity);
+    final updated = acc.copyWith(
+      currentBalance: newTotal <= 0.01 ? 0.0 : newTotal,
+      currentBalanceGtq: gtqBal <= 0.01 ? 0.0 : gtqBal,
+      currentBalanceUsd: usdBal <= 0.01 ? 0.0 : usdBal,
+      accumulatedCashback: 0.0,
+    );
+
+    _accounts[idx] = updated;
+    _accountById[creditAccountId] = updated;
+
+    final tx = TransactionModel(
+      id: _genId('tx_cb'),
+      accountId: creditAccountId,
+      targetAccountId: creditAccountId,
+      type: TransactionType.transfer,
+      amount: totalCashback,
+      originalAmount: totalCashback,
+      originalCurrency: _settings.primaryCurrency,
+      exchangeRateUsed: 1.0,
+      categoryId: 'cashback_settlement',
+      categoryName: 'Liquidación de Cashback',
+      subcategory: acc.name,
+      note: 'Cashback liquidado al corte (${acc.name})',
+      date: DateTime.now(),
+    );
+
+    _transactions.insert(0, tx);
+    notifyListeners();
+    await Future.wait([_persistAccounts(), _persistTransactions()]);
+  }
+
+  Future<bool> payCreditCardFromAccount({
     required String creditAccountId,
     required String sourceAccountId,
-    required double amountInPrimary,
+    double? amountInPrimary,
+    double? amountInPayCurrency,
+    String payCurrency = 'GTQ',
+    bool markCutoffPaid = false,
   }) async {
     final creditAcc = getAccountById(creditAccountId);
     final sourceAcc = getAccountById(sourceAccountId);
-    if (creditAcc == null || sourceAcc == null || amountInPrimary <= 0) return;
+    if (creditAcc == null || sourceAcc == null) return false;
+    if (sourceAcc.type == AccountType.credit) return false;
+
+    final effectiveCurrency =
+        (creditAcc.isDualCurrency && payCurrency.toUpperCase() == 'USD')
+        ? 'USD'
+        : _settings.primaryCurrency;
+    final rate = effectiveCurrency == 'USD' ? _settings.usdToGtqRate : 1.0;
+
+    final payAmount = amountInPayCurrency ?? amountInPrimary ?? 0.0;
+    if (payAmount <= 0) return false;
+
+    final primaryAmount = effectiveCurrency == 'USD'
+        ? payAmount * rate
+        : payAmount;
 
     _applyAccountDelta(
       sourceAccountId,
       TransactionType.expense,
-      amountInPrimary,
+      primaryAmount,
     );
     _applyAccountDelta(
       creditAccountId,
       TransactionType.income,
-      amountInPrimary,
+      primaryAmount,
+      currency: effectiveCurrency,
+      originalAmount: payAmount,
     );
 
     final updatedCredit = getAccountById(creditAccountId);
-    if (updatedCredit != null && updatedCredit.currentBalance <= 0.01) {
-      final idx = _accounts.indexWhere((a) => a.id == creditAccountId);
-      if (idx != -1) {
-        final zeroed = _accounts[idx].copyWith(
-          currentBalance: 0.0,
-          isPaidThisCycle: true,
-        );
-        _accounts[idx] = zeroed;
-        _accountById[creditAccountId] = zeroed;
+    if (updatedCredit != null) {
+      final cutoffRemaining = getCardCutoffBalances(updatedCredit);
+      final cutoffSettled =
+          cutoffRemaining.gtq <= 0.01 && cutoffRemaining.usd <= 0.01;
+      final fullSettled = updatedCredit.currentBalance <= 0.01;
+
+      if (fullSettled || markCutoffPaid || cutoffSettled) {
+        final idx = _accounts.indexWhere((a) => a.id == creditAccountId);
+        if (idx != -1) {
+          final nextAcc = _accounts[idx].copyWith(
+            currentBalance: fullSettled ? 0.0 : updatedCredit.currentBalance,
+            currentBalanceGtq: fullSettled ? 0.0 : updatedCredit.balanceGtq,
+            currentBalanceUsd: fullSettled
+                ? 0.0
+                : updatedCredit.currentBalanceUsd,
+            isPaidThisCycle: true,
+          );
+          _accounts[idx] = nextAcc;
+          _accountById[creditAccountId] = nextAcc;
+        }
       }
     }
 
@@ -778,20 +1280,23 @@ class FinanceStore extends ChangeNotifier {
       accountId: sourceAccountId,
       targetAccountId: creditAccountId,
       type: TransactionType.transfer,
-      amount: amountInPrimary,
-      originalAmount: amountInPrimary,
-      originalCurrency: _settings.primaryCurrency,
-      exchangeRateUsed: 1.0,
+      amount: primaryAmount,
+      originalAmount: payAmount,
+      originalCurrency: effectiveCurrency,
+      exchangeRateUsed: rate,
       categoryId: 'transfer_card_payment',
       categoryName: 'Pago de Tarjeta',
       subcategory: creditAcc.name,
-      note: 'Pago a ${creditAcc.name} desde ${sourceAcc.name}',
+      note: effectiveCurrency == 'USD'
+          ? 'Pago USD a ${creditAcc.name} desde ${sourceAcc.name}'
+          : 'Pago a ${creditAcc.name} desde ${sourceAcc.name}',
       date: DateTime.now(),
     );
 
     _transactions.insert(0, tx);
     notifyListeners();
     await Future.wait([_persistAccounts(), _persistTransactions()]);
+    return true;
   }
 
   Future<void> deleteAccount(String accountId) async {
@@ -897,13 +1402,16 @@ class FinanceStore extends ChangeNotifier {
         installmentCurrent: 1,
         cashbackEarned: cashbackEarned,
         cashbackPercentUsed: cashbackPercent,
+        cashbackDeductedFromBalance: false,
       );
       _transactions.insert(0, tx);
       _applyAccountDelta(
         accountId,
         type,
-        convertedTotal - cashbackEarned,
+        convertedTotal,
         cashbackDelta: cashbackEarned,
+        currency: originalCurrency,
+        originalAmount: originalAmount,
       );
     }
 
@@ -915,27 +1423,144 @@ class FinanceStore extends ChangeNotifier {
     await Future.wait([_persistAccounts(), _persistTransactions()]);
   }
 
+  Future<void> updateTransaction({
+    required String transactionId,
+    required String accountId,
+    required double originalAmount,
+    required String originalCurrency,
+    required String categoryId,
+    required String categoryName,
+    required String subcategory,
+    required String note,
+    required DateTime date,
+    int? installmentsTotal,
+  }) async {
+    final idx = _transactions.indexWhere((t) => t.id == transactionId);
+    if (idx == -1) return;
+    final oldTx = _transactions[idx];
+
+    if (oldTx.type == TransactionType.income) {
+      _applyAccountDelta(
+        oldTx.accountId,
+        TransactionType.expense,
+        oldTx.amount,
+        currency: oldTx.originalCurrency,
+        originalAmount: oldTx.originalAmount,
+      );
+    } else if (oldTx.type == TransactionType.expense) {
+      final revertAmount = oldTx.cashbackDeductedFromBalance
+          ? oldTx.netAmountAfterCashback
+          : oldTx.amount;
+      _applyAccountDelta(
+        oldTx.accountId,
+        TransactionType.income,
+        revertAmount,
+        cashbackDelta: -oldTx.cashbackEarned,
+        currency: oldTx.originalCurrency,
+        originalAmount: oldTx.originalAmount,
+      );
+    }
+
+    final rate = originalCurrency == 'USD' ? _settings.usdToGtqRate : 1.0;
+    final convertedTotal = originalCurrency == 'USD'
+        ? originalAmount * rate
+        : originalAmount;
+    final account = getAccountById(accountId);
+
+    final isExpense = oldTx.type == TransactionType.expense;
+    final nextInstallments =
+        (isExpense &&
+            account?.type == AccountType.credit &&
+            (installmentsTotal ?? oldTx.installmentsTotal) > 1)
+        ? (installmentsTotal ?? oldTx.installmentsTotal)
+        : 1;
+
+    final cashbackPercent = (account != null && isExpense)
+        ? account.resolveCashbackPercent(
+            categoryId: categoryId,
+            subcategory: subcategory,
+          )
+        : 0.0;
+    final cashbackEarned = cashbackPercent > 0
+        ? convertedTotal * (cashbackPercent / 100.0)
+        : 0.0;
+
+    final updatedTx = oldTx.copyWith(
+      accountId: accountId,
+      amount: convertedTotal,
+      originalAmount: originalAmount,
+      originalCurrency: originalCurrency,
+      exchangeRateUsed: rate,
+      categoryId: categoryId,
+      categoryName: categoryName,
+      subcategory: subcategory,
+      note: note,
+      date: date,
+      installmentsTotal: nextInstallments,
+      cashbackEarned: cashbackEarned,
+      cashbackPercentUsed: cashbackPercent,
+      cashbackDeductedFromBalance: false,
+    );
+
+    _transactions[idx] = updatedTx;
+    _applyAccountDelta(
+      accountId,
+      updatedTx.type,
+      convertedTotal,
+      cashbackDelta: cashbackEarned,
+      currency: originalCurrency,
+      originalAmount: originalAmount,
+    );
+
+    _transactions.sort((a, b) => b.date.compareTo(a.date));
+    notifyListeners();
+    await Future.wait([_persistAccounts(), _persistTransactions()]);
+  }
+
   Future<void> deleteTransaction(String transactionId) async {
     final idx = _transactions.indexWhere((t) => t.id == transactionId);
     if (idx == -1) return;
     final tx = _transactions[idx];
 
-    if (tx.type == TransactionType.transfer && tx.targetAccountId != null) {
+    if (tx.categoryId == 'cashback_settlement') {
+      _applyAccountDelta(
+        tx.accountId,
+        TransactionType.expense,
+        tx.amount,
+        cashbackDelta: tx.amount,
+        currency: tx.originalCurrency,
+        originalAmount: tx.originalAmount,
+      );
+    } else if (tx.type == TransactionType.transfer &&
+        tx.targetAccountId != null) {
       _applyAccountDelta(tx.accountId, TransactionType.income, tx.amount);
       _applyAccountDelta(
         tx.targetAccountId!,
         TransactionType.expense,
         tx.amount,
+        currency: tx.originalCurrency,
+        originalAmount: tx.originalAmount,
       );
     } else if (tx.type == TransactionType.expense) {
+      final revertAmount = tx.cashbackDeductedFromBalance
+          ? tx.netAmountAfterCashback
+          : tx.amount;
       _applyAccountDelta(
         tx.accountId,
         TransactionType.income,
-        tx.netAmountAfterCashback,
+        revertAmount,
         cashbackDelta: -tx.cashbackEarned,
+        currency: tx.originalCurrency,
+        originalAmount: tx.originalAmount,
       );
     } else if (tx.type == TransactionType.income) {
-      _applyAccountDelta(tx.accountId, TransactionType.expense, tx.amount);
+      _applyAccountDelta(
+        tx.accountId,
+        TransactionType.expense,
+        tx.amount,
+        currency: tx.originalCurrency,
+        originalAmount: tx.originalAmount,
+      );
     }
 
     _transactions.removeAt(idx);
@@ -1104,17 +1729,59 @@ class FinanceStore extends ChangeNotifier {
     await _persistRecurring();
   }
 
+  Future<void> creditRecurringIncome(
+    String recurringId, {
+    required bool isQuincena,
+    required double customAmount,
+    String? overrideAccountId,
+    DateTime? date,
+  }) async {
+    final idx = _recurringPayments.indexWhere((r) => r.id == recurringId);
+    if (idx == -1 || customAmount <= 0) return;
+    final rec = _recurringPayments[idx];
+    final range = activeDateRange;
+    final now = date ?? DateTime.now();
+
+    if (isQuincena) {
+      final key = periodKeyForDay(rec.quincenaDay, range);
+      _executeRecurringQuincenaInternal(
+        rec,
+        now,
+        key,
+        overrideAmount: customAmount,
+        overrideAccountId: overrideAccountId,
+      );
+    } else {
+      final key = periodKeyForDay(rec.billingDay, range);
+      _executeRecurringDebitInternal(
+        rec,
+        now,
+        key,
+        overrideAmount: customAmount,
+        overrideAccountId: overrideAccountId,
+      );
+    }
+
+    _transactions.sort((a, b) => b.date.compareTo(a.date));
+    notifyListeners();
+    await Future.wait([
+      _persistAccounts(),
+      _persistTransactions(),
+      _persistRecurring(),
+    ]);
+  }
+
   Future<void> toggleRecurringQuincenaThisMonth(String recurringId) async {
     final idx = _recurringPayments.indexWhere((r) => r.id == recurringId);
     if (idx == -1) return;
     final rec = _recurringPayments[idx];
-    final now = DateTime.now();
-    final ym = '${now.year}-${now.month.toString().padLeft(2, '0')}';
+    final range = activeDateRange;
+    final key = periodKeyForDay(rec.quincenaDay, range);
 
-    if (rec.isQuincenaPaidForMonth(now)) {
+    if (rec.lastQuincenaYearMonth == key) {
       _recurringPayments[idx] = rec.copyWith(clearLastQuincena: true);
     } else {
-      _executeRecurringQuincenaInternal(rec, now, ym);
+      _executeRecurringQuincenaInternal(rec, DateTime.now(), key);
     }
     notifyListeners();
     await Future.wait([
@@ -1128,13 +1795,13 @@ class FinanceStore extends ChangeNotifier {
     final idx = _recurringPayments.indexWhere((r) => r.id == recurringId);
     if (idx == -1) return;
     final rec = _recurringPayments[idx];
-    final now = DateTime.now();
-    final ym = '${now.year}-${now.month.toString().padLeft(2, '0')}';
+    final range = activeDateRange;
+    final key = periodKeyForDay(rec.billingDay, range);
 
-    if (rec.isDebitedForMonth(now)) {
+    if (rec.lastDebitedYearMonth == key) {
       _recurringPayments[idx] = rec.copyWith(clearLastDebited: true);
     } else {
-      _executeRecurringDebitInternal(rec, now, ym);
+      _executeRecurringDebitInternal(rec, DateTime.now(), key);
     }
     notifyListeners();
     await Future.wait([
@@ -1379,8 +2046,12 @@ class FinanceStore extends ChangeNotifier {
     await _persistLoans();
   }
 
-  double calculateBudgetSpent(BudgetLimitModel budget, {DateTime? month}) {
-    final ref = month ?? DateTime.now();
+  double calculateBudgetSpent(
+    BudgetLimitModel budget, {
+    DateTime? month,
+    DateTimeRange? range,
+  }) {
+    final effectiveRange = range ?? (month == null ? activeDateRange : null);
     final filterAcc = budget.accountId != null && budget.accountId!.isNotEmpty
         ? budget.accountId
         : null;
@@ -1395,7 +2066,13 @@ class FinanceStore extends ChangeNotifier {
     var sum = 0.0;
     for (final tx in _transactions) {
       if (tx.type != TransactionType.expense) continue;
-      if (tx.date.year != ref.year || tx.date.month != ref.month) continue;
+      if (effectiveRange != null) {
+        if (!isDateInRange(tx.date, effectiveRange)) continue;
+      } else if (month != null) {
+        if (tx.date.year != month.year || tx.date.month != month.month) {
+          continue;
+        }
+      }
       if (filterAcc != null && tx.accountId != filterAcc) continue;
       if (filterCat != null && tx.categoryId != filterCat) continue;
       if (filterSub != null && tx.subcategory.toLowerCase() != filterSub) {
@@ -1406,12 +2083,18 @@ class FinanceStore extends ChangeNotifier {
     return sum;
   }
 
-  double totalIncome({String? accountId, DateTime? month}) {
+  double totalIncome({
+    String? accountId,
+    DateTime? month,
+    DateTimeRange? range,
+  }) {
     var sum = 0.0;
     for (final tx in _transactions) {
       if (tx.type != TransactionType.income) continue;
       if (accountId != null && tx.accountId != accountId) continue;
-      if (month != null &&
+      if (range != null) {
+        if (!isDateInRange(tx.date, range)) continue;
+      } else if (month != null &&
           (tx.date.year != month.year || tx.date.month != month.month)) {
         continue;
       }
@@ -1420,12 +2103,18 @@ class FinanceStore extends ChangeNotifier {
     return sum;
   }
 
-  double totalExpenses({String? accountId, DateTime? month}) {
+  double totalExpenses({
+    String? accountId,
+    DateTime? month,
+    DateTimeRange? range,
+  }) {
     var sum = 0.0;
     for (final tx in _transactions) {
       if (tx.type != TransactionType.expense) continue;
       if (accountId != null && tx.accountId != accountId) continue;
-      if (month != null &&
+      if (range != null) {
+        if (!isDateInRange(tx.date, range)) continue;
+      } else if (month != null &&
           (tx.date.year != month.year || tx.date.month != month.month)) {
         continue;
       }
@@ -1435,7 +2124,82 @@ class FinanceStore extends ChangeNotifier {
   }
 
   Future<void> updateSettings(UserSettingsModel newSettings) async {
+    final rateChanged = newSettings.usdToGtqRate != _settings.usdToGtqRate;
     _settings = newSettings;
+    if (rateChanged) {
+      final rate = _settings.usdToGtqRate;
+      final cashbackDeltaByAccount = <String, double>{};
+      final nonDualCreditDeltaByAccount = <String, double>{};
+
+      for (var i = 0; i < _transactions.length; i++) {
+        final tx = _transactions[i];
+        if (tx.originalCurrency != 'USD' ||
+            tx.type == TransactionType.transfer) {
+          continue;
+        }
+        final newAmount = tx.originalAmount * rate;
+        final newCashback =
+            (tx.type == TransactionType.expense && tx.cashbackPercentUsed > 0)
+            ? newAmount * (tx.cashbackPercentUsed / 100.0)
+            : tx.cashbackEarned;
+
+        final cbDelta = newCashback - tx.cashbackEarned;
+        if (cbDelta.abs() > 0.0001) {
+          cashbackDeltaByAccount[tx.accountId] =
+              (cashbackDeltaByAccount[tx.accountId] ?? 0.0) + cbDelta;
+        }
+
+        final acc = getAccountById(tx.accountId);
+        if (acc != null &&
+            acc.type == AccountType.credit &&
+            !acc.isDualCurrency) {
+          final sign = tx.type == TransactionType.expense ? 1.0 : -1.0;
+          nonDualCreditDeltaByAccount[tx.accountId] =
+              (nonDualCreditDeltaByAccount[tx.accountId] ?? 0.0) +
+              sign * (newAmount - tx.amount);
+        }
+
+        _transactions[i] = tx.copyWith(
+          amount: newAmount,
+          exchangeRateUsed: rate,
+          cashbackEarned: newCashback,
+        );
+      }
+
+      _accounts = _accounts.map((acc) {
+        if (acc.type == AccountType.credit) {
+          final cbDelta = cashbackDeltaByAccount[acc.id] ?? 0.0;
+          final nextCb = (acc.accumulatedCashback + cbDelta).clamp(
+            0.0,
+            double.infinity,
+          );
+          if (acc.isDualCurrency) {
+            final total = (acc.balanceGtq + acc.currentBalanceUsd * rate).clamp(
+              0.0,
+              double.infinity,
+            );
+            return acc.copyWith(
+              currentBalance: total,
+              accumulatedCashback: nextCb,
+            );
+          } else {
+            final gtqDelta = nonDualCreditDeltaByAccount[acc.id] ?? 0.0;
+            final nextGtq = (acc.balanceGtq + gtqDelta).clamp(
+              0.0,
+              double.infinity,
+            );
+            return acc.copyWith(
+              currentBalance: nextGtq,
+              currentBalanceGtq: nextGtq,
+              accumulatedCashback: nextCb,
+            );
+          }
+        }
+        return acc;
+      }).toList();
+      _rebuildAccountIndex();
+      await Future.wait([_persistAccounts(), _persistTransactions()]);
+    }
     notifyListeners();
     await _persistSettings();
   }
@@ -1747,6 +2511,7 @@ class FinanceStore extends ChangeNotifier {
       _rebuildAccountIndex();
       _rebuildCategoryIndex();
       _transactions.sort((a, b) => b.date.compareTo(a.date));
+      _migrateLegacyDualCurrencyBalances(persist: false);
       notifyListeners();
       await _persistAll();
       return true;

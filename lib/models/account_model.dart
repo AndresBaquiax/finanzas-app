@@ -57,6 +57,8 @@ class AccountModel {
   final AccountType type;
   final double initialBalance;
   final double currentBalance; // For debit/savings: available funds. For credit: consumed debt in primary currency
+  final double? currentBalanceGtq; // Explicit GTQ debt for dual-currency credit cards
+  final double currentBalanceUsd; // Explicit USD debt for dual-currency credit cards
   final int colorValue;
   final String emoji;
   final bool isDefault;
@@ -70,6 +72,7 @@ class AccountModel {
   final int paymentDueDay;
   final bool isPaidThisCycle;
   final bool isDualCurrency;
+  final bool dualBalancesMigrated;
   final bool hasCashback;
   final double defaultCashbackPercent; // "% en todo lo demás"
   final List<CashbackRule> cashbackRules;
@@ -83,6 +86,8 @@ class AccountModel {
     required this.type,
     required this.initialBalance,
     required this.currentBalance,
+    this.currentBalanceGtq,
+    this.currentBalanceUsd = 0.0,
     required this.colorValue,
     required this.emoji,
     this.isDefault = false,
@@ -92,12 +97,15 @@ class AccountModel {
     this.paymentDueDay = 5,
     this.isPaidThisCycle = false,
     this.isDualCurrency = false,
+    this.dualBalancesMigrated = false,
     this.hasCashback = false,
     this.defaultCashbackPercent = 0.0,
     this.cashbackRules = const [],
     this.accumulatedCashback = 0.0,
     this.cardLast4Digits = '',
   });
+
+  double get balanceGtq => currentBalanceGtq ?? currentBalance;
 
   double get availableCredit {
     if (type != AccountType.credit) return 0.0;
@@ -147,6 +155,8 @@ class AccountModel {
     AccountType? type,
     double? initialBalance,
     double? currentBalance,
+    double? currentBalanceGtq,
+    double? currentBalanceUsd,
     int? colorValue,
     String? emoji,
     bool? isDefault,
@@ -156,6 +166,7 @@ class AccountModel {
     int? paymentDueDay,
     bool? isPaidThisCycle,
     bool? isDualCurrency,
+    bool? dualBalancesMigrated,
     bool? hasCashback,
     double? defaultCashbackPercent,
     List<CashbackRule>? cashbackRules,
@@ -169,6 +180,8 @@ class AccountModel {
       type: type ?? this.type,
       initialBalance: initialBalance ?? this.initialBalance,
       currentBalance: currentBalance ?? this.currentBalance,
+      currentBalanceGtq: currentBalanceGtq ?? this.currentBalanceGtq,
+      currentBalanceUsd: currentBalanceUsd ?? this.currentBalanceUsd,
       colorValue: colorValue ?? this.colorValue,
       emoji: emoji ?? this.emoji,
       isDefault: isDefault ?? this.isDefault,
@@ -178,6 +191,7 @@ class AccountModel {
       paymentDueDay: paymentDueDay ?? this.paymentDueDay,
       isPaidThisCycle: isPaidThisCycle ?? this.isPaidThisCycle,
       isDualCurrency: isDualCurrency ?? this.isDualCurrency,
+      dualBalancesMigrated: dualBalancesMigrated ?? this.dualBalancesMigrated,
       hasCashback: hasCashback ?? this.hasCashback,
       defaultCashbackPercent:
           defaultCashbackPercent ?? this.defaultCashbackPercent,
@@ -195,6 +209,8 @@ class AccountModel {
       'type': type.name,
       'initialBalance': initialBalance,
       'currentBalance': currentBalance,
+      'currentBalanceGtq': currentBalanceGtq,
+      'currentBalanceUsd': currentBalanceUsd,
       'colorValue': colorValue,
       'emoji': emoji,
       'isDefault': isDefault,
@@ -204,6 +220,7 @@ class AccountModel {
       'paymentDueDay': paymentDueDay,
       'isPaidThisCycle': isPaidThisCycle,
       'isDualCurrency': isDualCurrency,
+      'dualBalancesMigrated': dualBalancesMigrated,
       'hasCashback': hasCashback,
       'defaultCashbackPercent': defaultCashbackPercent,
       'cashbackRules': cashbackRules.map((r) => r.toJson()).toList(),
@@ -223,6 +240,9 @@ class AccountModel {
       ),
       initialBalance: (json['initialBalance'] as num).toDouble(),
       currentBalance: (json['currentBalance'] as num).toDouble(),
+      currentBalanceGtq: (json['currentBalanceGtq'] as num?)?.toDouble(),
+      currentBalanceUsd:
+          (json['currentBalanceUsd'] as num?)?.toDouble() ?? 0.0,
       colorValue: json['colorValue'] as int,
       emoji: json['emoji'] as String,
       isDefault: (json['isDefault'] as bool?) ?? false,
@@ -233,6 +253,7 @@ class AccountModel {
       paymentDueDay: (json['paymentDueDay'] as int?) ?? 5,
       isPaidThisCycle: (json['isPaidThisCycle'] as bool?) ?? false,
       isDualCurrency: (json['isDualCurrency'] as bool?) ?? false,
+      dualBalancesMigrated: (json['dualBalancesMigrated'] as bool?) ?? false,
       hasCashback: (json['hasCashback'] as bool?) ?? false,
       defaultCashbackPercent:
           (json['defaultCashbackPercent'] as num?)?.toDouble() ?? 0.0,

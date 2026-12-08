@@ -7,6 +7,8 @@ import '../utils/formatters.dart';
 import '../widgets/accounts_management_modal.dart';
 import '../widgets/add_transaction_modal.dart';
 import '../widgets/payment_detector_sheet.dart';
+import '../widgets/period_selector_bar.dart';
+import 'card_payments_screen.dart';
 import 'settings_screen.dart';
 
 class DashboardScreen extends StatefulWidget {
@@ -20,6 +22,26 @@ class DashboardScreen extends StatefulWidget {
 class _DashboardScreenState extends State<DashboardScreen> {
   String? _filterAccountId;
   TransactionType? _filterType;
+  String _txDateScope = 'cutoff'; // 'cutoff', 'month', 'all'
+  int _currentPage = 0;
+  int _pageSize = 10;
+
+  DateTimeRange? _resolveTxRange(
+    FinanceStore store,
+    AccountModel? selectedAcc,
+  ) {
+    if (_txDateScope == 'all') return null;
+    if (_txDateScope == 'month') {
+      return store.computeCalendarMonthRange(offset: store.periodOffset);
+    }
+    if (selectedAcc != null && selectedAcc.type == AccountType.credit) {
+      return store.computeCutoffCycleRange(
+        selectedAcc.cutoffDay,
+        offset: store.periodOffset,
+      );
+    }
+    return store.activeDateRange;
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -33,8 +55,16 @@ class _DashboardScreenState extends State<DashboardScreen> {
 
     final defaultAcc = store.defaultAccount;
     final selectedFilterAcc = store.getAccountById(_filterAccountId);
+    final effectiveTxRange = _resolveTxRange(store, selectedFilterAcc);
+    final hasCreditCards = store.accounts.any(
+      (a) => a.type == AccountType.credit,
+    );
 
     final filteredTx = store.transactions.where((tx) {
+      if (effectiveTxRange != null &&
+          !store.isDateInRange(tx.date, effectiveTxRange)) {
+        return false;
+      }
       if (_filterAccountId != null &&
           tx.accountId != _filterAccountId &&
           tx.targetAccountId != _filterAccountId) {
@@ -46,8 +76,14 @@ class _DashboardScreenState extends State<DashboardScreen> {
       return true;
     }).toList(growable: false);
 
-    final totalIncome = store.totalIncome(accountId: _filterAccountId);
-    final totalExpense = store.totalExpenses(accountId: _filterAccountId);
+    final totalIncome = store.totalIncome(
+      accountId: _filterAccountId,
+      range: effectiveTxRange,
+    );
+    final totalExpense = store.totalExpenses(
+      accountId: _filterAccountId,
+      range: effectiveTxRange,
+    );
     final pendingDetected = store.pendingDetectedPayments;
 
     return Scaffold(
@@ -99,6 +135,8 @@ class _DashboardScreenState extends State<DashboardScreen> {
       body: ListView(
         padding: const EdgeInsets.fromLTRB(14, 12, 14, 88),
         children: [
+          PeriodSelectorBar(store: store),
+          const SizedBox(height: 10),
           if (pendingDetected.isNotEmpty) ...[
             _buildPendingDetectedBanner(context, pendingDetected.length),
             const SizedBox(height: 10),
@@ -141,11 +179,46 @@ class _DashboardScreenState extends State<DashboardScreen> {
             ),
             const SizedBox(height: 12),
             _buildQuickActions(context),
+            if (hasCreditCards) ...[
+              const SizedBox(height: 8),
+              SizedBox(
+                width: double.infinity,
+                child: OutlinedButton.icon(
+                  style: OutlinedButton.styleFrom(
+                    padding: const EdgeInsets.symmetric(vertical: 9),
+                    side: BorderSide(color: context.palette.accent),
+                    foregroundColor: context.palette.accent,
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(10),
+                    ),
+                  ),
+                  onPressed: () => CardPaymentsScreen.show(
+                    context,
+                    store,
+                    initialCardId:
+                        selectedFilterAcc?.type == AccountType.credit
+                        ? selectedFilterAcc!.id
+                        : null,
+                  ),
+                  icon: const Icon(Icons.credit_score_rounded, size: 17),
+                  label: const Text(
+                    'Pagar tarjetas',
+                    style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w700),
+                  ),
+                ),
+              ),
+            ],
             const SizedBox(height: 16),
             _buildAccountFilters(context, selectedFilterAcc, currency),
           ],
           const SizedBox(height: 16),
-          _buildTransactionsSection(context, filteredTx, currency),
+          _buildTransactionsSection(
+            context,
+            filteredTx,
+            currency,
+            selectedFilterAcc,
+            effectiveTxRange,
+          ),
         ],
       ),
     );
@@ -564,7 +637,10 @@ class _DashboardScreenState extends State<DashboardScreen> {
                     color: _filterAccountId == null ? Colors.white : null,
                     fontWeight: FontWeight.w600,
                   ),
-                  onSelected: (_) => setState(() => _filterAccountId = null),
+                  onSelected: (_) => setState(() {
+                    _filterAccountId = null;
+                    _currentPage = 0;
+                  }),
                 ),
               ),
               ...widget.store.accounts.map((acc) {
@@ -580,8 +656,10 @@ class _DashboardScreenState extends State<DashboardScreen> {
                       color: selected ? Colors.white : null,
                       fontWeight: FontWeight.w600,
                     ),
-                    onSelected: (_) =>
-                        setState(() => _filterAccountId = acc.id),
+                    onSelected: (_) => setState(() {
+                      _filterAccountId = acc.id;
+                      _currentPage = 0;
+                    }),
                   ),
                 );
               }),
@@ -657,6 +735,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
                             context.palette.expense,
                           ),
                         ),
+                        const SizedBox(width: 8),
                         Expanded(
                           child: _miniCreditMetric(
                             'Disponible',
@@ -667,6 +746,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
                             context.palette.income,
                           ),
                         ),
+                        const SizedBox(width: 8),
                         Expanded(
                           child: _miniCreditMetric(
                             'Límite',
@@ -691,7 +771,9 @@ class _DashboardScreenState extends State<DashboardScreen> {
                     ),
                     const SizedBox(height: 6),
                     Text(
-                      'Corte: Día ${selectedAcc.cutoffDay} • ${selectedAcc.isDualCurrency ? 'Dúo (Q y \$)' : 'Solo Quetzales'}',
+                      selectedAcc.isDualCurrency
+                          ? 'Corte: Día ${selectedAcc.cutoffDay} • Consumido: ${CurrencyFormatter.format(selectedAcc.balanceGtq, currency: 'GTQ')} + ${CurrencyFormatter.format(selectedAcc.currentBalanceUsd, currency: 'USD')}'
+                          : 'Corte: Día ${selectedAcc.cutoffDay} • Solo Quetzales',
                       style: TextStyle(
                         fontSize: 11,
                         color: Theme.of(
@@ -718,7 +800,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
                             ),
                             '${selectedAcc.defaultCashbackPercent.toStringAsFixed(selectedAcc.defaultCashbackPercent % 1 == 0 ? 0 : 1)}% en todo lo demás',
                             if (selectedAcc.accumulatedCashback > 0)
-                              'Ahorrado: ${CurrencyFormatter.format(selectedAcc.accumulatedCashback, currency: currency)}',
+                              'Cashback acumulado: ${CurrencyFormatter.format(selectedAcc.accumulatedCashback, currency: currency)}',
                           ].join(' • '),
                           style: TextStyle(
                             fontSize: 10.5,
@@ -728,6 +810,67 @@ class _DashboardScreenState extends State<DashboardScreen> {
                         ),
                       ),
                     ],
+                    const SizedBox(height: 8),
+                    Wrap(
+                      spacing: 6,
+                      runSpacing: 6,
+                      children: [
+                        OutlinedButton.icon(
+                          style: OutlinedButton.styleFrom(
+                            visualDensity: VisualDensity.compact,
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 10,
+                              vertical: 4,
+                            ),
+                            textStyle: const TextStyle(
+                              fontSize: 11.5,
+                              fontWeight: FontWeight.w700,
+                            ),
+                          ),
+                          onPressed: () => CardPaymentsScreen.show(
+                            context,
+                            widget.store,
+                            initialCardId: selectedAcc.id,
+                          ),
+                          icon: const Icon(Icons.credit_score_rounded, size: 14),
+                          label: const Text('Pagar tarjeta'),
+                        ),
+                        if (selectedAcc.hasCashback &&
+                            selectedAcc.accumulatedCashback > 0.005)
+                          FilledButton.icon(
+                            style: FilledButton.styleFrom(
+                              backgroundColor: AppTheme.incomeSolid,
+                              foregroundColor: Colors.white,
+                              visualDensity: VisualDensity.compact,
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 10,
+                                vertical: 4,
+                              ),
+                              textStyle: const TextStyle(
+                                fontSize: 11.5,
+                                fontWeight: FontWeight.w700,
+                              ),
+                            ),
+                            onPressed: () async {
+                              await widget.store.liquidateCardCashback(
+                                selectedAcc.id,
+                              );
+                              if (!context.mounted) return;
+                              ScaffoldMessenger.of(context).showSnackBar(
+                                const SnackBar(
+                                  content: Text(
+                                    'Cashback liquidado al corte correctamente.',
+                                  ),
+                                ),
+                              );
+                            },
+                            icon: const Icon(Icons.redeem_rounded, size: 14),
+                            label: Text(
+                              'Liquidar ${CurrencyFormatter.format(selectedAcc.accumulatedCashback, currency: currency)}',
+                            ),
+                          ),
+                      ],
+                    ),
                   ],
                 ),
               ),
@@ -769,7 +912,50 @@ class _DashboardScreenState extends State<DashboardScreen> {
     BuildContext context,
     List<TransactionModel> filteredTx,
     String currency,
+    AccountModel? selectedAcc,
+    DateTimeRange? effectiveRange,
   ) {
+    final totalCount = filteredTx.length;
+    final totalPages = totalCount == 0 ? 1 : (totalCount / _pageSize).ceil();
+    final safePage = _currentPage.clamp(0, totalPages - 1);
+    final startIdx = safePage * _pageSize;
+    final endIdx = (startIdx + _pageSize).clamp(0, totalCount);
+    final pageItems = totalCount == 0
+        ? const <TransactionModel>[]
+        : filteredTx.sublist(startIdx, endIdx);
+
+    final isExpenseOnly = _filterType == TransactionType.expense;
+    final isIncomeOnly = _filterType == TransactionType.income;
+    final cutoffLabel = isExpenseOnly
+        ? 'Gastos al corte'
+        : isIncomeOnly
+        ? 'Ingresos al corte'
+        : 'Al corte';
+    final monthLabel = isExpenseOnly
+        ? 'Gastos del mes'
+        : isIncomeOnly
+        ? 'Ingresos del mes'
+        : 'Del mes';
+    final allLabel = isExpenseOnly
+        ? 'Gastos completos'
+        : isIncomeOnly
+        ? 'Ingresos completos'
+        : 'Completos';
+
+    String rangeSummary;
+    if (_txDateScope == 'all' || effectiveRange == null) {
+      rangeSummary = 'Historial completo • $totalCount movimiento(s)';
+    } else if (_txDateScope == 'month') {
+      rangeSummary =
+          'Mes calendario: ${CurrencyFormatter.formatShortDate(effectiveRange.start)} - ${CurrencyFormatter.formatShortDate(effectiveRange.end)}';
+    } else if (selectedAcc != null && selectedAcc.type == AccountType.credit) {
+      rangeSummary =
+          'Corte de ${selectedAcc.name} (Día ${selectedAcc.cutoffDay}): ${CurrencyFormatter.formatShortDate(effectiveRange.start)} - ${CurrencyFormatter.formatShortDate(effectiveRange.end)}';
+    } else {
+      rangeSummary =
+          'Según corte principal: ${CurrencyFormatter.formatShortDate(effectiveRange.start)} - ${CurrencyFormatter.formatShortDate(effectiveRange.end)}';
+    }
+
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
@@ -789,7 +975,29 @@ class _DashboardScreenState extends State<DashboardScreen> {
           ],
         ),
         const SizedBox(height: 8),
-        if (filteredTx.isEmpty)
+        SingleChildScrollView(
+          scrollDirection: Axis.horizontal,
+          child: Row(
+            children: [
+              _scopeChip(cutoffLabel, 'cutoff'),
+              const SizedBox(width: 6),
+              _scopeChip(monthLabel, 'month'),
+              const SizedBox(width: 6),
+              _scopeChip(allLabel, 'all'),
+            ],
+          ),
+        ),
+        const SizedBox(height: 4),
+        Text(
+          rangeSummary,
+          style: TextStyle(
+            fontSize: 11,
+            fontWeight: FontWeight.w500,
+            color: context.palette.textMuted,
+          ),
+        ),
+        const SizedBox(height: 8),
+        if (pageItems.isEmpty)
           Card(
             child: Padding(
               padding: const EdgeInsets.symmetric(vertical: 24, horizontal: 16),
@@ -806,17 +1014,17 @@ class _DashboardScreenState extends State<DashboardScreen> {
               ),
             ),
           )
-        else
+        else ...[
           Card(
             clipBehavior: Clip.antiAlias,
             child: Column(
               children: [
-                for (var i = 0; i < filteredTx.length; i++) ...[
+                for (var i = 0; i < pageItems.length; i++) ...[
                   if (i > 0) const Divider(height: 1, indent: 56),
                   RepaintBoundary(
                     child: _buildTransactionRow(
                       context,
-                      filteredTx[i],
+                      pageItems[i],
                       currency,
                     ),
                   ),
@@ -824,7 +1032,122 @@ class _DashboardScreenState extends State<DashboardScreen> {
               ],
             ),
           ),
+          const SizedBox(height: 8),
+          _buildPaginationBar(
+            context,
+            safePage: safePage,
+            totalPages: totalPages,
+            startIdx: startIdx,
+            endIdx: endIdx,
+            totalCount: totalCount,
+          ),
+        ],
       ],
+    );
+  }
+
+  Widget _scopeChip(String label, String value) {
+    final selected = _txDateScope == value;
+    return ChoiceChip(
+      label: Text(label),
+      selected: selected,
+      selectedColor: context.palette.accentFill,
+      visualDensity: VisualDensity.compact,
+      labelStyle: TextStyle(
+        fontSize: 11,
+        fontWeight: FontWeight.w600,
+        color: selected ? Colors.white : null,
+      ),
+      onSelected: (_) => setState(() {
+        _txDateScope = value;
+        _currentPage = 0;
+      }),
+    );
+  }
+
+  Widget _buildPaginationBar(
+    BuildContext context, {
+    required int safePage,
+    required int totalPages,
+    required int startIdx,
+    required int endIdx,
+    required int totalCount,
+  }) {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+      decoration: BoxDecoration(
+        color: Theme.of(context).cardColor,
+        borderRadius: BorderRadius.circular(10),
+        border: Border.all(
+          color: Theme.of(context).dividerTheme.color ?? const Color(0xFFE2E8F0),
+        ),
+      ),
+      child: Row(
+        children: [
+          IconButton(
+            visualDensity: VisualDensity.compact,
+            padding: EdgeInsets.zero,
+            constraints: const BoxConstraints(minWidth: 30, minHeight: 30),
+            tooltip: 'Página anterior',
+            onPressed: safePage > 0
+                ? () => setState(() => _currentPage = safePage - 1)
+                : null,
+            icon: const Icon(Icons.chevron_left_rounded, size: 20),
+          ),
+          Expanded(
+            child: Text(
+              '${startIdx + 1}-$endIdx de $totalCount • Pág. ${safePage + 1}/$totalPages',
+              textAlign: TextAlign.center,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(
+                fontSize: 11.5,
+                fontWeight: FontWeight.w600,
+                color: context.palette.textMuted,
+              ),
+            ),
+          ),
+          PopupMenuButton<int>(
+            tooltip: 'Elementos por página',
+            padding: EdgeInsets.zero,
+            onSelected: (size) => setState(() {
+              _pageSize = size;
+              _currentPage = 0;
+            }),
+            itemBuilder: (_) => const [
+              PopupMenuItem(value: 10, child: Text('10 por página')),
+              PopupMenuItem(value: 20, child: Text('20 por página')),
+              PopupMenuItem(value: 50, child: Text('50 por página')),
+            ],
+            child: Container(
+              padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
+              decoration: BoxDecoration(
+                color: context.palette.accent.withValues(alpha: 0.1),
+                borderRadius: BorderRadius.circular(6),
+              ),
+              child: Text(
+                '$_pageSize/pág',
+                style: TextStyle(
+                  fontSize: 10.5,
+                  fontWeight: FontWeight.w700,
+                  color: context.palette.accent,
+                ),
+              ),
+            ),
+          ),
+          const SizedBox(width: 4),
+          IconButton(
+            visualDensity: VisualDensity.compact,
+            padding: EdgeInsets.zero,
+            constraints: const BoxConstraints(minWidth: 30, minHeight: 30),
+            tooltip: 'Página siguiente',
+            onPressed: safePage < totalPages - 1
+                ? () => setState(() => _currentPage = safePage + 1)
+                : null,
+            icon: const Icon(Icons.chevron_right_rounded, size: 20),
+          ),
+        ],
+      ),
     );
   }
 
@@ -832,7 +1155,10 @@ class _DashboardScreenState extends State<DashboardScreen> {
     final selected = _filterType == type;
     return InkWell(
       borderRadius: BorderRadius.circular(6),
-      onTap: () => setState(() => _filterType = type),
+      onTap: () => setState(() {
+        _filterType = type;
+        _currentPage = 0;
+      }),
       child: Container(
         padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
         decoration: BoxDecoration(
@@ -939,7 +1265,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
                   ),
                 if (tx.originalCurrency == 'USD')
                   Text(
-                    'USD \$${tx.originalAmount.toStringAsFixed(2)} (TC Q${tx.exchangeRateUsed.toStringAsFixed(2)})',
+                    'Equiv. crédito: ${CurrencyFormatter.format(tx.amount, currency: currency)} (TC Q${tx.exchangeRateUsed.toStringAsFixed(2)})',
                     style: TextStyle(
                       fontSize: 10.5,
                       fontWeight: FontWeight.w600,
@@ -957,7 +1283,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
                   ),
                 if (tx.hasCashback)
                   Text(
-                    'Cashback ${tx.cashbackPercentUsed.toStringAsFixed(tx.cashbackPercentUsed % 1 == 0 ? 0 : 1)}%: -${CurrencyFormatter.format(tx.cashbackEarned, currency: currency)} (Neto: ${CurrencyFormatter.format(tx.netAmountAfterCashback, currency: currency)})',
+                    'Cashback ${tx.cashbackPercentUsed.toStringAsFixed(tx.cashbackPercentUsed % 1 == 0 ? 0 : 1)}%: +${CurrencyFormatter.format(tx.cashbackEarned, currency: currency)} acumulado',
                     style: TextStyle(
                       fontSize: 10.5,
                       fontWeight: FontWeight.w700,
@@ -972,23 +1298,46 @@ class _DashboardScreenState extends State<DashboardScreen> {
             crossAxisAlignment: CrossAxisAlignment.end,
             children: [
               Text(
-                '$sign${CurrencyFormatter.format(tx.amount, currency: currency)}',
+                tx.originalCurrency == 'USD'
+                    ? '$sign${CurrencyFormatter.format(tx.originalAmount, currency: 'USD')}'
+                    : '$sign${CurrencyFormatter.format(tx.amount, currency: currency)}',
                 style: TextStyle(
                   fontWeight: FontWeight.w700,
                   fontSize: 13.5,
                   color: amountColor,
                 ),
               ),
-              InkWell(
-                onTap: () => store.deleteTransaction(tx.id),
-                child: Padding(
-                  padding: const EdgeInsets.only(top: 3),
-                  child: Icon(
-                    Icons.delete_outline,
-                    size: 15,
-                    color: context.palette.iconMuted,
+              Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  if (!isTransfer)
+                    InkWell(
+                      onTap: () => AddTransactionModal.show(
+                        context,
+                        store,
+                        existing: tx,
+                      ),
+                      child: Padding(
+                        padding: const EdgeInsets.only(top: 3, right: 6),
+                        child: Icon(
+                          Icons.edit_outlined,
+                          size: 15,
+                          color: context.palette.accent,
+                        ),
+                      ),
+                    ),
+                  InkWell(
+                    onTap: () => store.deleteTransaction(tx.id),
+                    child: Padding(
+                      padding: const EdgeInsets.only(top: 3),
+                      child: Icon(
+                        Icons.delete_outline,
+                        size: 15,
+                        color: context.palette.iconMuted,
+                      ),
+                    ),
                   ),
-                ),
+                ],
               ),
             ],
           ),

@@ -109,7 +109,7 @@ void main() {
         annualInterestRate: 5.0,
       );
 
-      // Spend Q200 on Alimentación -> Restaurantes with Card 1 (5% cashback = Q10, net Q190)
+      // Spend Q200 on Alimentación -> Restaurantes with Card 1 (5% cashback = Q10, full charge Q200)
       await store.addTransaction(
         accountId: store.accounts[0].id,
         type: TransactionType.expense,
@@ -122,10 +122,10 @@ void main() {
         date: DateTime.now(),
         installmentsTotal: 1,
       );
-      expect(store.accounts[0].currentBalance, closeTo(190.0, 0.01));
+      expect(store.accounts[0].currentBalance, closeTo(200.0, 0.01));
       expect(store.accounts[0].accumulatedCashback, closeTo(10.0, 0.01));
 
-      // Spend Q300 on Gasolina with Card 2 (7% cashback = Q21, net Q279)
+      // Spend Q300 on Gasolina with Card 2 (7% cashback = Q21, full charge Q300)
       await store.addTransaction(
         accountId: store.accounts[1].id,
         type: TransactionType.expense,
@@ -138,10 +138,10 @@ void main() {
         date: DateTime.now(),
         installmentsTotal: 1,
       );
-      expect(store.accounts[1].currentBalance, closeTo(279.0, 0.01));
+      expect(store.accounts[1].currentBalance, closeTo(300.0, 0.01));
       expect(store.accounts[1].accumulatedCashback, closeTo(21.0, 0.01));
 
-      // Test automatic Google Wallet detection on card 4521 (Q100 at McDonald's -> 5% cashback = Q5, net +Q95)
+      // Test automatic Google Wallet detection on card 4521 (Q100 at McDonald's -> 5% cashback = Q5, full charge +Q100)
       final walletDet = await store.processRawPaymentMessage(
         source: 'google_wallet',
         title: 'McDonald\'s',
@@ -150,10 +150,10 @@ void main() {
       expect(walletDet, isNotNull);
       expect(walletDet!.isApplied, isTrue);
       expect(walletDet.categoryId, 'cat_alimentacion');
-      expect(store.accounts[0].currentBalance, closeTo(285.0, 0.01));
+      expect(store.accounts[0].currentBalance, closeTo(300.0, 0.01));
       expect(store.accounts[0].accumulatedCashback, closeTo(15.0, 0.01));
 
-      // Test automatic Bank SMS detection on card 8899 (Q100 at Gasolinera Shell -> 7% cashback = Q7, net +Q93)
+      // Test automatic Bank SMS detection on card 8899 (Q100 at Gasolinera Shell -> 7% cashback = Q7, full charge +Q100)
       final smsDet = await store.processRawPaymentMessage(
         source: 'bank_sms',
         title: 'BI',
@@ -163,7 +163,7 @@ void main() {
       expect(smsDet, isNotNull);
       expect(smsDet!.isApplied, isTrue);
       expect(smsDet.subcategory, 'Gasolina');
-      expect(store.accounts[1].currentBalance, closeTo(372.0, 0.01));
+      expect(store.accounts[1].currentBalance, closeTo(400.0, 0.01));
       expect(store.accounts[1].accumulatedCashback, closeTo(28.0, 0.01));
 
       // Test Banco GTC SMS format with "¤." currency symbol and "con la cuenta 4521"
@@ -358,6 +358,286 @@ void main() {
       await tester.pumpAndSettle();
       await tester.tap(find.byType(CloseButton));
       await tester.pumpAndSettle();
+
+      // Open Card Payments screen and verify 360px layout
+      await tester.tap(find.text('Pagar tarjetas'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byType(BackButton));
+      await tester.pumpAndSettle();
+
+      // Verify Dashboard scope filter chips and pagination at 360px
+      await tester.tap(find.text('Todas'));
+      await tester.pumpAndSettle();
+      for (var i = 0; i < 6; i++) {
+        await store.addTransaction(
+          accountId: store.accounts[2].id,
+          type: TransactionType.expense,
+          originalAmount: 10.0 + i,
+          originalCurrency: 'GTQ',
+          categoryId: 'cat_compras',
+          categoryName: 'Compras',
+          subcategory: 'Ropa',
+          note: 'PagTest $i',
+          date: DateTime.now(),
+        );
+      }
+      await tester.pumpAndSettle();
+      await tester.scrollUntilVisible(
+        find.byTooltip('Página siguiente'),
+        300.0,
+        scrollable: find.byType(Scrollable).first,
+      );
+      await tester.pumpAndSettle();
+      expect(find.textContaining('1-10 de '), findsOneWidget);
+      await tester.tap(find.byTooltip('Página siguiente'));
+      await tester.pumpAndSettle();
+      expect(find.textContaining('Pág. 2/'), findsOneWidget);
+
+      await tester.scrollUntilVisible(
+        find.text('Del mes'),
+        -300.0,
+        scrollable: find.byType(Scrollable).first,
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Del mes'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Completos'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Al corte'));
+      await tester.pumpAndSettle();
     },
   );
+
+  test('New features: income edit, cashback settlement, dual-currency debit-only card payment, date range, variable salary', () async {
+    SharedPreferences.setMockInitialValues({});
+    final store = FinanceStore();
+    await store.init();
+
+    // Create a debit account, a savings account, and a dual-currency credit card
+    await store.saveAccount(
+      name: 'Monetaria Débito',
+      description: '',
+      type: AccountType.debit,
+      initialBalance: 10000.0,
+      colorValue: 0xFF1D4ED8,
+      emoji: '🏦',
+      isDefault: true,
+    );
+    await store.saveAccount(
+      name: 'Cuenta Ahorro',
+      description: '',
+      type: AccountType.savings,
+      initialBalance: 5000.0,
+      colorValue: 0xFF0F766E,
+      emoji: '🐷',
+      isDefault: false,
+    );
+    await store.saveAccount(
+      name: 'G&T Dúo',
+      description: '',
+      type: AccountType.credit,
+      initialBalance: 0.0,
+      colorValue: 0xFF1E293B,
+      emoji: '💳',
+      isDefault: false,
+      creditLimit: 15000.0,
+      cutoffDay: 10,
+      isDualCurrency: true,
+      hasCashback: true,
+      defaultCashbackPercent: 2.0,
+    );
+
+    final debitId = store.accounts[0].id;
+    final savingsId = store.accounts[1].id;
+    final cardId = store.accounts[2].id;
+
+    // 1. Edit existing income transaction
+    await store.addTransaction(
+      accountId: debitId,
+      type: TransactionType.income,
+      originalAmount: 500.0,
+      originalCurrency: 'GTQ',
+      categoryId: 'cat_salario',
+      categoryName: 'Salario',
+      subcategory: 'Salario base',
+      note: 'Ingreso inicial',
+      date: DateTime.now(),
+    );
+    expect(store.accounts[0].currentBalance, closeTo(10500.0, 0.01));
+    final incomeTx = store.transactions.first;
+    await store.updateTransaction(
+      transactionId: incomeTx.id,
+      accountId: debitId,
+      originalAmount: 750.0,
+      originalCurrency: 'GTQ',
+      categoryId: 'cat_salario',
+      categoryName: 'Salario',
+      subcategory: 'Horas extra',
+      note: 'Ingreso editado',
+      date: incomeTx.date,
+    );
+    expect(store.accounts[0].currentBalance, closeTo(10750.0, 0.01));
+    expect(store.transactions.first.note, 'Ingreso editado');
+
+    // 2. Cashback full charge + settlement at cutoff
+    final now = DateTime.now();
+    final beforeCutoff = DateTime(now.year, now.month, 5);
+    await store.addTransaction(
+      accountId: cardId,
+      type: TransactionType.expense,
+      originalAmount: 1000.0,
+      originalCurrency: 'GTQ',
+      categoryId: 'cat_compras',
+      categoryName: 'Compras',
+      subcategory: 'Ropa',
+      note: 'Compra Q',
+      date: beforeCutoff,
+    );
+    await store.addTransaction(
+      accountId: cardId,
+      type: TransactionType.expense,
+      originalAmount: 20.0,
+      originalCurrency: 'USD',
+      categoryId: 'cat_entretenimiento',
+      categoryName: 'Entretenimiento',
+      subcategory: 'Videojuegos',
+      note: 'Compra USD',
+      date: beforeCutoff,
+    );
+    var card = store.getAccountById(cardId)!;
+    // Cashback = 2% of 1000 (20) + 2% of (20*7.75=155) (3.10) = 23.10
+    expect(card.balanceGtq, closeTo(1000.0, 0.01));
+    expect(card.currentBalanceUsd, closeTo(20.0, 0.01));
+    expect(card.accumulatedCashback, closeTo(23.10, 0.01));
+
+    await store.liquidateCardCashback(cardId);
+    card = store.getAccountById(cardId)!;
+    expect(card.accumulatedCashback, closeTo(0.0, 0.01));
+    expect(card.balanceGtq, closeTo(976.90, 0.01));
+
+    // 3 & 4. Paying card: credit-to-credit rejected, savings & debit accepted, GTQ and USD separate
+    final creditRejected = await store.payCreditCardFromAccount(
+      creditAccountId: cardId,
+      sourceAccountId: cardId,
+      amountInPayCurrency: 100.0,
+      payCurrency: 'GTQ',
+    );
+    expect(creditRejected, isFalse);
+
+    final paidFromSavings = await store.payCreditCardFromAccount(
+      creditAccountId: cardId,
+      sourceAccountId: savingsId,
+      amountInPayCurrency: 100.0,
+      payCurrency: 'GTQ',
+    );
+    expect(paidFromSavings, isTrue);
+    expect(store.getAccountById(savingsId)!.currentBalance, closeTo(4900.0, 0.01));
+    expect(store.getAccountById(cardId)!.balanceGtq, closeTo(876.90, 0.01));
+
+    final paidUsd = await store.payCreditCardFromAccount(
+      creditAccountId: cardId,
+      sourceAccountId: debitId,
+      amountInPayCurrency: 20.0,
+      payCurrency: 'USD',
+    );
+    expect(paidUsd, isTrue);
+    card = store.getAccountById(cardId)!;
+    expect(card.currentBalanceUsd, closeTo(0.0, 0.01));
+    expect(card.balanceGtq, closeTo(876.90, 0.01));
+    expect(store.getAccountById(debitId)!.currentBalance, closeTo(10750.0 - 155.0, 0.01));
+
+    // 7. Edit an expense transaction + USD exchange rate live update
+    await store.addTransaction(
+      accountId: cardId,
+      type: TransactionType.expense,
+      originalAmount: 10.0,
+      originalCurrency: 'USD',
+      categoryId: 'cat_compras',
+      categoryName: 'Compras',
+      subcategory: 'Ropa',
+      note: 'Compra USD editable',
+      date: DateTime.now(),
+    );
+    final usdExpenseTx = store.transactions.firstWhere((t) => t.note == 'Compra USD editable');
+    await store.updateTransaction(
+      transactionId: usdExpenseTx.id,
+      accountId: cardId,
+      originalAmount: 20.0,
+      originalCurrency: 'USD',
+      categoryId: 'cat_compras',
+      categoryName: 'Compras',
+      subcategory: 'Ropa',
+      note: 'Compra USD editada',
+      date: usdExpenseTx.date,
+    );
+    card = store.getAccountById(cardId)!;
+    expect(card.currentBalanceUsd, closeTo(20.0, 0.01));
+    expect(card.currentBalance, closeTo(876.90 + 20.0 * 7.75, 0.01));
+
+    // Change exchange rate to 8.00 and verify USD tx + card balance update automatically
+    await store.updateSettings(store.settings.copyWith(usdToGtqRate: 8.0));
+    card = store.getAccountById(cardId)!;
+    expect(card.currentBalance, closeTo(876.90 + 20.0 * 8.0, 0.01));
+    final updatedUsdTx = store.transactions.firstWhere((t) => t.id == usdExpenseTx.id);
+    expect(updatedUsdTx.amount, closeTo(160.0, 0.01));
+    expect(updatedUsdTx.exchangeRateUsed, closeTo(8.0, 0.01));
+
+    // 5. Financial period cutoff_cycle
+    await store.updatePeriodConfig(mode: 'cutoff_cycle', financialCutoffDay: 15);
+    expect(store.settings.periodMode, 'cutoff_cycle');
+    expect(store.settings.financialCutoffDay, 15);
+
+    // 6. Variable salary manual credit
+    await store.saveRecurringPayment(
+      name: 'Salario Variable',
+      amount: 6000.0,
+      currency: 'GTQ',
+      accountId: debitId,
+      categoryId: 'cat_salario',
+      categoryName: 'Salario',
+      subcategory: 'Salario base',
+      billingDay: 30,
+      autoDebit: false,
+      isIncome: true,
+      payFrequency: 'mensual',
+      hasBonoDeLey: true,
+      bonoDeLeyAmount: 250.0,
+      calculateIsr: true,
+      isrMode: 'sat_gt',
+    );
+    final salary = store.recurringPayments.first;
+    final balBeforeSalary = store.getAccountById(debitId)!.currentBalance;
+    await store.creditRecurringIncome(
+      salary.id,
+      isQuincena: false,
+      customAmount: salary.netEffectiveAmount + 150.0,
+    );
+    expect(
+      store.getAccountById(debitId)!.currentBalance,
+      closeTo(balBeforeSalary + salary.netEffectiveAmount + 150.0, 0.01),
+    );
+
+    // Legacy dual-currency migration check: simulate pre-update saved JSON
+    SharedPreferences.setMockInitialValues({
+      'finanzas_accounts_v2': '[{"id":"acc_gtc","name":"Tarjeta GTC","description":"","type":"credit","initialBalance":0.0,"currentBalance":177.5,"colorValue":4280191291,"emoji":"💳","isDefault":true,"creditLimit":7000.0,"cutoffDay":9,"paymentDueDay":5,"isPaidThisCycle":false,"isDualCurrency":true,"hasCashback":false,"defaultCashbackPercent":0.0,"cashbackRules":[],"accumulatedCashback":0.0,"cardLast4Digits":"2171"}]',
+      'finanzas_transactions_v2': '[{"id":"tx_1","accountId":"acc_gtc","type":"expense","amount":77.5,"originalAmount":10.0,"originalCurrency":"USD","exchangeRateUsed":7.75,"categoryId":"cat_entretenimiento","categoryName":"Entretenimiento","subcategory":"Videojuegos","note":"Steam","date":"2026-12-01T12:00:00.000"},{"id":"tx_2","accountId":"acc_gtc","type":"expense","amount":100.0,"originalAmount":100.0,"originalCurrency":"GTQ","exchangeRateUsed":1.0,"categoryId":"cat_compras","categoryName":"Compras","subcategory":"Ropa","note":"Tienda","date":"2026-12-02T12:00:00.000"}]',
+    });
+    final migratedStore = FinanceStore();
+    await migratedStore.init();
+    final migratedGtc = migratedStore.getAccountById('acc_gtc')!;
+    expect(migratedGtc.dualBalancesMigrated, isTrue);
+    expect(migratedGtc.currentBalanceUsd, closeTo(10.0, 0.01));
+    expect(migratedGtc.balanceGtq, closeTo(100.0, 0.01));
+
+    // Verify cutoff cycle helper adapts to card cutoff day vs principal range
+    final cardCutoffRange = migratedStore.computeCutoffCycleRange(
+      9,
+      reference: DateTime(2026, 12, 8),
+    );
+    expect(cardCutoffRange.start, DateTime(2026, 11, 9));
+    expect(
+      DateTime(cardCutoffRange.end.year, cardCutoffRange.end.month, cardCutoffRange.end.day),
+      DateTime(2026, 12, 8),
+    );
+  });
 }

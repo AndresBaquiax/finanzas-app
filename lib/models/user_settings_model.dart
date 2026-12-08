@@ -10,6 +10,10 @@ class UserSettingsModel {
   final bool autoRegisterDetectedPayments;
   final bool walletDetectorEnabled;
   final bool smsDetectorEnabled;
+  final String periodMode; // 'calendar_month', 'cutoff_cycle', 'custom_range'
+  final int financialCutoffDay; // 1..31
+  final DateTime? customPeriodStart;
+  final DateTime? customPeriodEnd;
 
   const UserSettingsModel({
     this.userName = 'Usuario Principal',
@@ -23,6 +27,10 @@ class UserSettingsModel {
     this.autoRegisterDetectedPayments = true,
     this.walletDetectorEnabled = true,
     this.smsDetectorEnabled = true,
+    this.periodMode = 'calendar_month',
+    this.financialCutoffDay = 15,
+    this.customPeriodStart,
+    this.customPeriodEnd,
   });
 
   UserSettingsModel copyWith({
@@ -38,6 +46,11 @@ class UserSettingsModel {
     bool? autoRegisterDetectedPayments,
     bool? walletDetectorEnabled,
     bool? smsDetectorEnabled,
+    String? periodMode,
+    int? financialCutoffDay,
+    DateTime? customPeriodStart,
+    DateTime? customPeriodEnd,
+    bool clearCustomPeriod = false,
   }) {
     return UserSettingsModel(
       userName: userName ?? this.userName,
@@ -53,6 +66,14 @@ class UserSettingsModel {
       walletDetectorEnabled:
           walletDetectorEnabled ?? this.walletDetectorEnabled,
       smsDetectorEnabled: smsDetectorEnabled ?? this.smsDetectorEnabled,
+      periodMode: periodMode ?? this.periodMode,
+      financialCutoffDay: financialCutoffDay ?? this.financialCutoffDay,
+      customPeriodStart: clearCustomPeriod
+          ? null
+          : (customPeriodStart ?? this.customPeriodStart),
+      customPeriodEnd: clearCustomPeriod
+          ? null
+          : (customPeriodEnd ?? this.customPeriodEnd),
     );
   }
 
@@ -69,6 +90,10 @@ class UserSettingsModel {
       'autoRegisterDetectedPayments': autoRegisterDetectedPayments,
       'walletDetectorEnabled': walletDetectorEnabled,
       'smsDetectorEnabled': smsDetectorEnabled,
+      'periodMode': periodMode,
+      'financialCutoffDay': financialCutoffDay,
+      'customPeriodStart': customPeriodStart?.toIso8601String(),
+      'customPeriodEnd': customPeriodEnd?.toIso8601String(),
     };
   }
 
@@ -87,6 +112,14 @@ class UserSettingsModel {
       walletDetectorEnabled:
           (json['walletDetectorEnabled'] as bool?) ?? true,
       smsDetectorEnabled: (json['smsDetectorEnabled'] as bool?) ?? true,
+      periodMode: (json['periodMode'] as String?) ?? 'calendar_month',
+      financialCutoffDay: (json['financialCutoffDay'] as int?) ?? 15,
+      customPeriodStart: json['customPeriodStart'] != null
+          ? DateTime.tryParse(json['customPeriodStart'] as String)
+          : null,
+      customPeriodEnd: json['customPeriodEnd'] != null
+          ? DateTime.tryParse(json['customPeriodEnd'] as String)
+          : null,
     );
   }
 }

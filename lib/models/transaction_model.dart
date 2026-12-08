@@ -24,6 +24,7 @@ class TransactionModel {
   final bool isRecurringGenerated;
   final double cashbackEarned;
   final double cashbackPercentUsed;
+  final bool cashbackDeductedFromBalance;
 
   const TransactionModel({
     required this.id,
@@ -45,12 +46,60 @@ class TransactionModel {
     this.isRecurringGenerated = false,
     this.cashbackEarned = 0.0,
     this.cashbackPercentUsed = 0.0,
+    this.cashbackDeductedFromBalance = false,
   });
 
   bool get isInstallment => installmentsTotal > 1;
   bool get hasCashback => cashbackEarned > 0;
   double get netAmountAfterCashback =>
       (amount - cashbackEarned).clamp(0.0, double.infinity);
+
+  TransactionModel copyWith({
+    String? id,
+    String? accountId,
+    String? targetAccountId,
+    TransactionType? type,
+    double? amount,
+    double? originalAmount,
+    String? originalCurrency,
+    double? exchangeRateUsed,
+    String? categoryId,
+    String? categoryName,
+    String? subcategory,
+    String? note,
+    DateTime? date,
+    int? installmentsTotal,
+    int? installmentCurrent,
+    String? parentInstallmentId,
+    bool? isRecurringGenerated,
+    double? cashbackEarned,
+    double? cashbackPercentUsed,
+    bool? cashbackDeductedFromBalance,
+  }) {
+    return TransactionModel(
+      id: id ?? this.id,
+      accountId: accountId ?? this.accountId,
+      targetAccountId: targetAccountId ?? this.targetAccountId,
+      type: type ?? this.type,
+      amount: amount ?? this.amount,
+      originalAmount: originalAmount ?? this.originalAmount,
+      originalCurrency: originalCurrency ?? this.originalCurrency,
+      exchangeRateUsed: exchangeRateUsed ?? this.exchangeRateUsed,
+      categoryId: categoryId ?? this.categoryId,
+      categoryName: categoryName ?? this.categoryName,
+      subcategory: subcategory ?? this.subcategory,
+      note: note ?? this.note,
+      date: date ?? this.date,
+      installmentsTotal: installmentsTotal ?? this.installmentsTotal,
+      installmentCurrent: installmentCurrent ?? this.installmentCurrent,
+      parentInstallmentId: parentInstallmentId ?? this.parentInstallmentId,
+      isRecurringGenerated: isRecurringGenerated ?? this.isRecurringGenerated,
+      cashbackEarned: cashbackEarned ?? this.cashbackEarned,
+      cashbackPercentUsed: cashbackPercentUsed ?? this.cashbackPercentUsed,
+      cashbackDeductedFromBalance:
+          cashbackDeductedFromBalance ?? this.cashbackDeductedFromBalance,
+    );
+  }
 
   Map<String, dynamic> toJson() {
     return {
@@ -73,10 +122,12 @@ class TransactionModel {
       'isRecurringGenerated': isRecurringGenerated,
       'cashbackEarned': cashbackEarned,
       'cashbackPercentUsed': cashbackPercentUsed,
+      'cashbackDeductedFromBalance': cashbackDeductedFromBalance,
     };
   }
 
   factory TransactionModel.fromJson(Map<String, dynamic> json) {
+    final earned = (json['cashbackEarned'] as num?)?.toDouble() ?? 0.0;
     return TransactionModel(
       id: json['id'] as String,
       accountId: json['accountId'] as String,
@@ -101,9 +152,11 @@ class TransactionModel {
       installmentCurrent: (json['installmentCurrent'] as int?) ?? 1,
       parentInstallmentId: json['parentInstallmentId'] as String?,
       isRecurringGenerated: (json['isRecurringGenerated'] as bool?) ?? false,
-      cashbackEarned: (json['cashbackEarned'] as num?)?.toDouble() ?? 0.0,
+      cashbackEarned: earned,
       cashbackPercentUsed:
           (json['cashbackPercentUsed'] as num?)?.toDouble() ?? 0.0,
+      cashbackDeductedFromBalance:
+          (json['cashbackDeductedFromBalance'] as bool?) ?? (earned > 0),
     );
   }
 }

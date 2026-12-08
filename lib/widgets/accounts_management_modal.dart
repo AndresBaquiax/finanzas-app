@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import '../models/account_model.dart';
 import '../models/category_model.dart';
+import '../screens/card_payments_screen.dart';
 import '../services/finance_store.dart';
 import '../theme/app_theme.dart';
 import '../utils/formatters.dart';
@@ -270,6 +271,7 @@ class _AccountsManagementPage extends StatelessWidget {
             const SizedBox(height: 10),
             if (isCredit) ...[
               Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   Expanded(
                     child: _statColumn(
@@ -282,17 +284,25 @@ class _AccountsManagementPage extends StatelessWidget {
                       context.palette.income,
                     ),
                   ),
+                  const SizedBox(width: 8),
                   Expanded(
                     child: _statColumn(
                       context,
-                      'Consumido',
+                      acc.isDualCurrency ? 'Consumido (Q / \$)' : 'Consumido',
                       CurrencyFormatter.format(
-                        acc.currentBalance,
+                        acc.isDualCurrency ? acc.balanceGtq : acc.currentBalance,
                         currency: currency,
                       ),
                       context.palette.expense,
+                      secondaryValue: acc.isDualCurrency
+                          ? CurrencyFormatter.format(
+                              acc.currentBalanceUsd,
+                              currency: 'USD',
+                            )
+                          : null,
                     ),
                   ),
+                  const SizedBox(width: 8),
                   Expanded(
                     child: _statColumn(
                       context,
@@ -380,7 +390,7 @@ class _AccountsManagementPage extends StatelessWidget {
                           ),
                           if (acc.accumulatedCashback > 0)
                             Text(
-                              'Ahorrado: ${CurrencyFormatter.format(acc.accumulatedCashback, currency: currency)}',
+                              'Acumulado: ${CurrencyFormatter.format(acc.accumulatedCashback, currency: currency)}',
                               style: TextStyle(
                                 fontSize: 10.5,
                                 fontWeight: FontWeight.w800,
@@ -476,9 +486,30 @@ class _AccountsManagementPage extends StatelessWidget {
                           : 'Marcar pagada',
                     ),
                   ),
-                  if (acc.currentBalance > 0)
-                    OutlinedButton(
-                      style: OutlinedButton.styleFrom(
+                  OutlinedButton(
+                    style: OutlinedButton.styleFrom(
+                      visualDensity: VisualDensity.compact,
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 10,
+                        vertical: 4,
+                      ),
+                      textStyle: const TextStyle(
+                        fontSize: 11.5,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                    onPressed: () => CardPaymentsScreen.show(
+                      context,
+                      store,
+                      initialCardId: acc.id,
+                    ),
+                    child: const Text('Pagar tarjeta'),
+                  ),
+                  if (acc.hasCashback && acc.accumulatedCashback > 0.005)
+                    FilledButton.icon(
+                      style: FilledButton.styleFrom(
+                        backgroundColor: AppTheme.incomeSolid,
+                        foregroundColor: Colors.white,
                         visualDensity: VisualDensity.compact,
                         padding: const EdgeInsets.symmetric(
                           horizontal: 10,
@@ -489,8 +520,17 @@ class _AccountsManagementPage extends StatelessWidget {
                           fontWeight: FontWeight.w600,
                         ),
                       ),
-                      onPressed: () => _showPayCardSheet(context, acc),
-                      child: const Text('Abonar tarjeta'),
+                      onPressed: () async {
+                        await store.liquidateCardCashback(acc.id);
+                        if (!context.mounted) return;
+                        ScaffoldMessenger.of(context).showSnackBar(
+                          const SnackBar(
+                            content: Text('Cashback liquidado al corte.'),
+                          ),
+                        );
+                      },
+                      icon: const Icon(Icons.redeem_rounded, size: 13),
+                      label: const Text('Liquidar cashback'),
                     ),
                 ],
               ],
@@ -519,8 +559,9 @@ class _AccountsManagementPage extends StatelessWidget {
     BuildContext context,
     String label,
     String value,
-    Color? valueColor,
-  ) {
+    Color? valueColor, {
+    String? secondaryValue,
+  }) {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
@@ -548,6 +589,21 @@ class _AccountsManagementPage extends StatelessWidget {
             ),
           ),
         ),
+        if (secondaryValue != null) ...[
+          const SizedBox(height: 1),
+          FittedBox(
+            fit: BoxFit.scaleDown,
+            alignment: Alignment.centerLeft,
+            child: Text(
+              secondaryValue,
+              style: TextStyle(
+                fontSize: 12,
+                fontWeight: FontWeight.w700,
+                color: valueColor,
+              ),
+            ),
+          ),
+        ],
       ],
     );
   }
@@ -580,96 +636,6 @@ class _AccountsManagementPage extends StatelessWidget {
       ),
     );
   }
-
-  void _showPayCardSheet(BuildContext context, AccountModel creditAcc) {
-    final debitAccounts = store.accounts
-        .where((a) => a.type != AccountType.credit)
-        .toList();
-
-    if (debitAccounts.isEmpty) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          content: Text('Primero agrega una cuenta de débito o ahorro.'),
-        ),
-      );
-      return;
-    }
-
-    String selectedSourceId = debitAccounts.first.id;
-    final amountCtrl = TextEditingController(
-      text: creditAcc.currentBalance.toStringAsFixed(2),
-    );
-
-    showDialog(
-      context: context,
-      builder: (ctx) => StatefulBuilder(
-        builder: (ctx, setState) => AlertDialog(
-          title: Text(
-            'Pagar ${creditAcc.name}',
-            style: const TextStyle(fontSize: 16),
-          ),
-          content: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              const Text(
-                'Cuenta de origen:',
-                style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600),
-              ),
-              const SizedBox(height: 8),
-              Wrap(
-                spacing: 6,
-                runSpacing: 6,
-                children: debitAccounts.map((a) {
-                  final sel = a.id == selectedSourceId;
-                  return ChoiceChip(
-                    label: Text('${a.emoji} ${a.name}'),
-                    selected: sel,
-                    selectedColor: context.palette.accentFill,
-                    labelStyle: TextStyle(
-                      color: sel ? Colors.white : null,
-                      fontSize: 12,
-                    ),
-                    onSelected: (_) => setState(() => selectedSourceId = a.id),
-                  );
-                }).toList(),
-              ),
-              const SizedBox(height: 12),
-              TextField(
-                controller: amountCtrl,
-                keyboardType: const TextInputType.numberWithOptions(
-                  decimal: true,
-                ),
-                decoration: InputDecoration(
-                  labelText: 'Monto (${store.settings.primaryCurrency})',
-                ),
-              ),
-            ],
-          ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.pop(ctx),
-              child: const Text('Cancelar'),
-            ),
-            FilledButton(
-              onPressed: () {
-                final amount = double.tryParse(amountCtrl.text.trim()) ?? 0.0;
-                if (amount > 0) {
-                  store.payCreditCardFromAccount(
-                    creditAccountId: creditAcc.id,
-                    sourceAccountId: selectedSourceId,
-                    amountInPrimary: amount,
-                  );
-                }
-                Navigator.pop(ctx);
-              },
-              child: const Text('Pagar'),
-            ),
-          ],
-        ),
-      ),
-    );
-  }
 }
 
 class _AccountFormPage extends StatefulWidget {
@@ -687,6 +653,7 @@ class _AccountFormPageState extends State<_AccountFormPage> {
   late final TextEditingController _nameController;
   late final TextEditingController _descController;
   late final TextEditingController _initialBalanceController;
+  late final TextEditingController _usdBalanceController;
   late final TextEditingController _interestRateController;
   late final TextEditingController _creditLimitController;
   late final TextEditingController _defaultCashbackController;
@@ -716,7 +683,16 @@ class _AccountFormPageState extends State<_AccountFormPage> {
     _nameController = TextEditingController(text: e?.name ?? '');
     _descController = TextEditingController(text: e?.description ?? '');
     _initialBalanceController = TextEditingController(
-      text: e != null ? e.currentBalance.toStringAsFixed(2) : '',
+      text: e != null
+          ? (e.type == AccountType.credit && e.isDualCurrency
+                ? e.balanceGtq.toStringAsFixed(2)
+                : e.currentBalance.toStringAsFixed(2))
+          : '',
+    );
+    _usdBalanceController = TextEditingController(
+      text: e != null && e.currentBalanceUsd > 0
+          ? e.currentBalanceUsd.toStringAsFixed(2)
+          : '',
     );
     _interestRateController = TextEditingController(
       text: e != null && e.annualInterestRate > 0
@@ -767,6 +743,7 @@ class _AccountFormPageState extends State<_AccountFormPage> {
     _nameController.dispose();
     _descController.dispose();
     _initialBalanceController.dispose();
+    _usdBalanceController.dispose();
     _interestRateController.dispose();
     _creditLimitController.dispose();
     _defaultCashbackController.dispose();
@@ -971,7 +948,9 @@ class _AccountFormPageState extends State<_AccountFormPage> {
                       ),
                       decoration: InputDecoration(
                         labelText: isCredit
-                            ? 'Saldo consumido actual ($currency)'
+                            ? (_isDualCurrency
+                                  ? 'Saldo consumido actual ($currency)'
+                                  : 'Saldo consumido actual ($currency)')
                             : 'Saldo inicial ($currency) *',
                         hintText: '0.00',
                       ),
@@ -985,6 +964,21 @@ class _AccountFormPageState extends State<_AccountFormPage> {
                         return null;
                       },
                     ),
+                    if (isCredit && _isDualCurrency) ...[
+                      const SizedBox(height: 10),
+                      TextFormField(
+                        controller: _usdBalanceController,
+                        style: const TextStyle(fontSize: 13.5),
+                        keyboardType: const TextInputType.numberWithOptions(
+                          decimal: true,
+                        ),
+                        decoration: const InputDecoration(
+                          labelText: 'Saldo consumido actual en Dólares (USD)',
+                          hintText: '0.00',
+                          prefixText: '\$ ',
+                        ),
+                      ),
+                    ],
                     if (isSavings) ...[
                       const SizedBox(height: 10),
                       TextFormField(
@@ -1143,7 +1137,7 @@ class _AccountFormPageState extends State<_AccountFormPage> {
                           ),
                         ),
                         subtitle: const Text(
-                          'Descuenta automáticamente el cashback al pagar con esta tarjeta',
+                          'Acumula cashback en cada compra sin descontarlo del cobro, para liquidarlo al corte',
                           style: TextStyle(fontSize: 11.5),
                         ),
                         value: _hasCashback,
@@ -1686,6 +1680,8 @@ class _AccountFormPageState extends State<_AccountFormPage> {
     if (!_formKey.currentState!.validate()) return;
     final enteredBalance =
         double.tryParse(_initialBalanceController.text.trim()) ?? 0.0;
+    final enteredUsdBalance =
+        double.tryParse(_usdBalanceController.text.trim()) ?? 0.0;
     final interest =
         double.tryParse(_interestRateController.text.trim()) ?? 0.0;
     final limit = double.tryParse(_creditLimitController.text.trim()) ?? 0.0;
@@ -1700,6 +1696,9 @@ class _AccountFormPageState extends State<_AccountFormPage> {
       type: _selectedType,
       initialBalance: enteredBalance,
       explicitCurrentBalance: enteredBalance,
+      explicitCurrentBalanceUsd: isCredit && _isDualCurrency
+          ? enteredUsdBalance
+          : 0.0,
       colorValue: _selectedColor,
       emoji: _selectedEmoji,
       isDefault: _isDefault,

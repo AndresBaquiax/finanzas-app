@@ -13,6 +13,7 @@ class AddTransactionModal {
     FinanceStore store, {
     String? preselectedAccountId,
     TransactionType initialType = TransactionType.expense,
+    TransactionModel? existing,
   }) {
     return Navigator.of(context).push(
       MaterialPageRoute(
@@ -21,6 +22,7 @@ class AddTransactionModal {
           store: store,
           preselectedAccountId: preselectedAccountId,
           initialType: initialType,
+          existing: existing,
         ),
       ),
     );
@@ -31,11 +33,13 @@ class _AddTransactionPage extends StatefulWidget {
   final FinanceStore store;
   final String? preselectedAccountId;
   final TransactionType initialType;
+  final TransactionModel? existing;
 
   const _AddTransactionPage({
     required this.store,
     this.preselectedAccountId,
     required this.initialType,
+    this.existing,
   });
 
   @override
@@ -54,14 +58,32 @@ class _AddTransactionPageState extends State<_AddTransactionPage> {
   String? _selectedCategoryId;
   String? _selectedSubcategory;
   int _installmentsCount = 1;
+  late DateTime _selectedDate;
+
+  bool get _isEditing => widget.existing != null;
 
   @override
   void initState() {
     super.initState();
-    _type = widget.initialType;
-    _selectedCurrency = widget.store.settings.primaryCurrency;
-    _initAccountSelection();
-    _syncCategoriesForType();
+    final e = widget.existing;
+    if (e != null) {
+      _type = e.type;
+      _selectedAccountId = e.accountId;
+      _targetAccountId = e.targetAccountId;
+      _selectedCurrency = e.originalCurrency;
+      _selectedCategoryId = e.categoryId;
+      _selectedSubcategory = e.subcategory;
+      _installmentsCount = e.installmentsTotal;
+      _selectedDate = e.date;
+      _amountController.text = e.originalAmount.toStringAsFixed(2);
+      _noteController.text = e.note;
+    } else {
+      _type = widget.initialType;
+      _selectedCurrency = widget.store.settings.primaryCurrency;
+      _selectedDate = DateTime.now();
+      _initAccountSelection();
+      _syncCategoriesForType();
+    }
   }
 
   void _initAccountSelection() {
@@ -170,7 +192,8 @@ class _AddTransactionPageState extends State<_AddTransactionPage> {
         final selectedAccount = widget.store.getAccountById(_selectedAccountId);
         final isCreditCard = selectedAccount?.type == AccountType.credit;
         final supportsDualCurrency =
-            isCreditCard && (selectedAccount?.isDualCurrency ?? false);
+            (isCreditCard && (selectedAccount?.isDualCurrency ?? false)) ||
+            (_isEditing && _selectedCurrency == 'USD');
 
         if (!supportsDualCurrency &&
             _selectedCurrency != widget.store.settings.primaryCurrency) {
@@ -223,41 +246,53 @@ class _AddTransactionPageState extends State<_AddTransactionPage> {
             : palette.accentFill;
 
         return Scaffold(
-          appBar: AppBar(title: const Text('Nuevo Movimiento')),
+          appBar: AppBar(
+            title: Text(
+              _isEditing
+                  ? (_type == TransactionType.income
+                        ? 'Editar Ingreso'
+                        : _type == TransactionType.expense
+                        ? 'Editar Gasto'
+                        : 'Editar Movimiento')
+                  : 'Nuevo Movimiento',
+            ),
+          ),
           body: Form(
             key: _formKey,
             child: ListView(
               padding: const EdgeInsets.fromLTRB(14, 12, 14, 32),
               children: [
-                SizedBox(
-                  width: double.infinity,
-                  child: SegmentedButton<TransactionType>(
-                    showSelectedIcon: false,
-                    segments: [
-                      const ButtonSegment(
-                        value: TransactionType.expense,
-                        label: Text('Gasto'),
-                      ),
-                      const ButtonSegment(
-                        value: TransactionType.income,
-                        label: Text('Ingreso'),
-                      ),
-                      if (widget.store.accounts.length > 1)
+                if (!_isEditing) ...[
+                  SizedBox(
+                    width: double.infinity,
+                    child: SegmentedButton<TransactionType>(
+                      showSelectedIcon: false,
+                      segments: [
                         const ButtonSegment(
-                          value: TransactionType.transfer,
-                          label: Text('Transferir'),
+                          value: TransactionType.expense,
+                          label: Text('Gasto'),
                         ),
-                    ],
-                    selected: {_type},
-                    onSelectionChanged: (set) {
-                      setState(() {
-                        _type = set.first;
-                        _syncCategoriesForType();
-                      });
-                    },
+                        const ButtonSegment(
+                          value: TransactionType.income,
+                          label: Text('Ingreso'),
+                        ),
+                        if (widget.store.accounts.length > 1)
+                          const ButtonSegment(
+                            value: TransactionType.transfer,
+                            label: Text('Transferir'),
+                          ),
+                      ],
+                      selected: {_type},
+                      onSelectionChanged: (set) {
+                        setState(() {
+                          _type = set.first;
+                          _syncCategoriesForType();
+                        });
+                      },
+                    ),
                   ),
-                ),
-                const SizedBox(height: 12),
+                  const SizedBox(height: 12),
+                ],
 
                 Card(
                   child: Padding(
@@ -342,7 +377,7 @@ class _AddTransactionPageState extends State<_AddTransactionPage> {
                                     _selectedCurrency == 'USD') ...[
                                   const SizedBox(height: 8),
                                   Text(
-                                    'Conversión Dúo (TC Q${rate.toStringAsFixed(2)}): se cargarán ${CurrencyFormatter.format(convertedInGtq, currency: 'GTQ')}',
+                                    'Registro en USD: \$${typedAmount.toStringAsFixed(2)} • Reserva ${CurrencyFormatter.format(convertedInGtq, currency: 'GTQ')} del crédito (TC Q${rate.toStringAsFixed(2)})',
                                     style: TextStyle(
                                       fontSize: 11.5,
                                       fontWeight: FontWeight.w600,
@@ -364,7 +399,7 @@ class _AddTransactionPageState extends State<_AddTransactionPage> {
                                     ),
                                     child: Text(
                                       convertedInGtq > 0
-                                          ? 'Cashback automático (${cashbackPct.toStringAsFixed(cashbackPct % 1 == 0 ? 0 : 1)}%): -${CurrencyFormatter.format(cashbackAmount, currency: widget.store.settings.primaryCurrency)} • Cargo neto: ${CurrencyFormatter.format(convertedInGtq - cashbackAmount, currency: widget.store.settings.primaryCurrency)}'
+                                          ? 'Cashback (${cashbackPct.toStringAsFixed(cashbackPct % 1 == 0 ? 0 : 1)}%): +${CurrencyFormatter.format(cashbackAmount, currency: widget.store.settings.primaryCurrency)} acumulado • Cargo completo: ${CurrencyFormatter.format(convertedInGtq, currency: widget.store.settings.primaryCurrency)}'
                                           : 'Cashback aplicable en esta categoría: ${cashbackPct.toStringAsFixed(cashbackPct % 1 == 0 ? 0 : 1)}%',
                                       style: TextStyle(
                                         fontSize: 11.5,
@@ -597,6 +632,51 @@ class _AddTransactionPageState extends State<_AddTransactionPage> {
                     labelText: 'Nota (Opcional)',
                   ),
                 ),
+                const SizedBox(height: 12),
+                Card(
+                  child: ListTile(
+                    dense: true,
+                    leading: Icon(
+                      Icons.calendar_today_outlined,
+                      size: 18,
+                      color: palette.accent,
+                    ),
+                    title: const Text(
+                      'Fecha del movimiento',
+                      style: TextStyle(
+                        fontSize: 12.5,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                    trailing: Text(
+                      CurrencyFormatter.formatShortDate(_selectedDate),
+                      style: TextStyle(
+                        fontSize: 13,
+                        fontWeight: FontWeight.w700,
+                        color: palette.accent,
+                      ),
+                    ),
+                    onTap: () async {
+                      final picked = await showDatePicker(
+                        context: context,
+                        initialDate: _selectedDate,
+                        firstDate: DateTime(2020),
+                        lastDate: DateTime(2035),
+                      );
+                      if (picked != null) {
+                        setState(() {
+                          _selectedDate = DateTime(
+                            picked.year,
+                            picked.month,
+                            picked.day,
+                            _selectedDate.hour,
+                            _selectedDate.minute,
+                          );
+                        });
+                      }
+                    },
+                  ),
+                ),
 
                 const SizedBox(height: 18),
                 FilledButton(
@@ -610,11 +690,13 @@ class _AddTransactionPageState extends State<_AddTransactionPage> {
                   ),
                   onPressed: () => _submit(currentCategory),
                   child: Text(
-                    _type == TransactionType.income
-                        ? 'Guardar ingreso'
-                        : _type == TransactionType.expense
-                        ? 'Guardar gasto'
-                        : 'Confirmar transferencia',
+                    _isEditing
+                        ? 'Guardar cambios'
+                        : (_type == TransactionType.income
+                              ? 'Guardar ingreso'
+                              : _type == TransactionType.expense
+                              ? 'Guardar gasto'
+                              : 'Confirmar transferencia'),
                     style: const TextStyle(
                       fontWeight: FontWeight.w700,
                       fontSize: 14,
@@ -636,21 +718,36 @@ class _AddTransactionPageState extends State<_AddTransactionPage> {
     final originalAmount =
         double.tryParse(_amountController.text.trim()) ?? 0.0;
 
-    widget.store.addTransaction(
-      accountId: _selectedAccountId!,
-      targetAccountId: _type == TransactionType.transfer
-          ? _targetAccountId
-          : null,
-      type: _type,
-      originalAmount: originalAmount,
-      originalCurrency: _selectedCurrency,
-      categoryId: category?.id ?? 'cat_other',
-      categoryName: category?.name ?? 'General',
-      subcategory: _selectedSubcategory ?? 'General',
-      note: _noteController.text.trim(),
-      date: DateTime.now(),
-      installmentsTotal: _installmentsCount,
-    );
+    if (_isEditing) {
+      widget.store.updateTransaction(
+        transactionId: widget.existing!.id,
+        accountId: _selectedAccountId!,
+        originalAmount: originalAmount,
+        originalCurrency: _selectedCurrency,
+        categoryId: category?.id ?? widget.existing!.categoryId,
+        categoryName: category?.name ?? widget.existing!.categoryName,
+        subcategory: _selectedSubcategory ?? widget.existing!.subcategory,
+        note: _noteController.text.trim(),
+        date: _selectedDate,
+        installmentsTotal: _installmentsCount,
+      );
+    } else {
+      widget.store.addTransaction(
+        accountId: _selectedAccountId!,
+        targetAccountId: _type == TransactionType.transfer
+            ? _targetAccountId
+            : null,
+        type: _type,
+        originalAmount: originalAmount,
+        originalCurrency: _selectedCurrency,
+        categoryId: category?.id ?? 'cat_other',
+        categoryName: category?.name ?? 'General',
+        subcategory: _selectedSubcategory ?? 'General',
+        note: _noteController.text.trim(),
+        date: _selectedDate,
+        installmentsTotal: _installmentsCount,
+      );
+    }
 
     Navigator.pop(context);
   }

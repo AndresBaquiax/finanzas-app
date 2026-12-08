@@ -6,6 +6,7 @@ import '../services/finance_store.dart';
 import '../theme/app_theme.dart';
 import '../utils/formatters.dart';
 import '../widgets/accounts_management_modal.dart';
+import '../widgets/period_selector_bar.dart';
 import 'settings_screen.dart';
 
 class RecurringPaymentsScreen extends StatelessWidget {
@@ -14,7 +15,7 @@ class RecurringPaymentsScreen extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final now = DateTime.now();
+    final activeRange = store.activeDateRange;
     final primaryCurrency = store.settings.primaryCurrency;
     final rate = store.settings.usdToGtqRate;
     final payments = store.recurringPayments;
@@ -31,7 +32,7 @@ class RecurringPaymentsScreen extends StatelessWidget {
       } else {
         totalExpensesGtq += inPrimary;
       }
-      if (r.isFullyProcessedForMonth(now)) appliedCount++;
+      if (store.isRecurringFullyDoneInRange(r, activeRange)) appliedCount++;
     }
 
     return Scaffold(
@@ -174,92 +175,102 @@ class RecurringPaymentsScreen extends StatelessWidget {
               itemCount: payments.length + 1,
               itemBuilder: (context, index) {
                 if (index == 0) {
-                  return Padding(
-                    padding: const EdgeInsets.only(bottom: 12),
-                    child: Container(
-                      padding: const EdgeInsets.all(14),
-                      decoration: BoxDecoration(
-                        color: context.palette.heroBg,
-                        borderRadius: BorderRadius.circular(16),
-                      ),
-                      child: Row(
-                        children: [
-                          Expanded(
-                            child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: [
-                                Text(
-                                  'Ingresos recurrentes (Neto)',
-                                  style: TextStyle(
-                                    color: Colors.white.withValues(alpha: 0.7),
-                                    fontSize: 10.5,
-                                  ),
-                                ),
-                                const SizedBox(height: 2),
-                                FittedBox(
-                                  fit: BoxFit.scaleDown,
-                                  alignment: Alignment.centerLeft,
-                                  child: Text(
-                                    '+${CurrencyFormatter.format(totalIncomeGtq, currency: primaryCurrency)}',
-                                    style: const TextStyle(
-                                      color: Color(0xFF34D399),
-                                      fontSize: 16,
-                                      fontWeight: FontWeight.w800,
-                                    ),
-                                  ),
-                                ),
-                              ],
-                            ),
+                  return Column(
+                    children: [
+                      PeriodSelectorBar(store: store),
+                      const SizedBox(height: 10),
+                      Padding(
+                        padding: const EdgeInsets.only(bottom: 12),
+                        child: Container(
+                          padding: const EdgeInsets.all(14),
+                          decoration: BoxDecoration(
+                            color: context.palette.heroBg,
+                            borderRadius: BorderRadius.circular(16),
                           ),
-                          const SizedBox(width: 8),
-                          Expanded(
-                            child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: [
-                                Text(
-                                  'Gastos recurrentes',
-                                  style: TextStyle(
-                                    color: Colors.white.withValues(alpha: 0.7),
-                                    fontSize: 10.5,
-                                  ),
-                                ),
-                                const SizedBox(height: 2),
-                                FittedBox(
-                                  fit: BoxFit.scaleDown,
-                                  alignment: Alignment.centerLeft,
-                                  child: Text(
-                                    '-${CurrencyFormatter.format(totalExpensesGtq, currency: primaryCurrency)}',
-                                    style: const TextStyle(
-                                      color: Color(0xFFF87171),
-                                      fontSize: 16,
-                                      fontWeight: FontWeight.w800,
+                          child: Row(
+                            children: [
+                              Expanded(
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Text(
+                                      'Ingresos recurrentes (Neto)',
+                                      style: TextStyle(
+                                        color: Colors.white.withValues(
+                                          alpha: 0.7,
+                                        ),
+                                        fontSize: 10.5,
+                                      ),
                                     ),
-                                  ),
+                                    const SizedBox(height: 2),
+                                    FittedBox(
+                                      fit: BoxFit.scaleDown,
+                                      alignment: Alignment.centerLeft,
+                                      child: Text(
+                                        '+${CurrencyFormatter.format(totalIncomeGtq, currency: primaryCurrency)}',
+                                        style: const TextStyle(
+                                          color: Color(0xFF34D399),
+                                          fontSize: 16,
+                                          fontWeight: FontWeight.w800,
+                                        ),
+                                      ),
+                                    ),
+                                  ],
                                 ),
-                              ],
-                            ),
-                          ),
-                          Container(
-                            padding: const EdgeInsets.symmetric(
-                              horizontal: 8,
-                              vertical: 4,
-                            ),
-                            decoration: BoxDecoration(
-                              color: Colors.white.withValues(alpha: 0.14),
-                              borderRadius: BorderRadius.circular(8),
-                            ),
-                            child: Text(
-                              '$appliedCount/${payments.length}',
-                              style: const TextStyle(
-                                color: Colors.white,
-                                fontWeight: FontWeight.w700,
-                                fontSize: 11,
                               ),
-                            ),
+                              const SizedBox(width: 8),
+                              Expanded(
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Text(
+                                      'Gastos recurrentes',
+                                      style: TextStyle(
+                                        color: Colors.white.withValues(
+                                          alpha: 0.7,
+                                        ),
+                                        fontSize: 10.5,
+                                      ),
+                                    ),
+                                    const SizedBox(height: 2),
+                                    FittedBox(
+                                      fit: BoxFit.scaleDown,
+                                      alignment: Alignment.centerLeft,
+                                      child: Text(
+                                        '-${CurrencyFormatter.format(totalExpensesGtq, currency: primaryCurrency)}',
+                                        style: const TextStyle(
+                                          color: Color(0xFFF87171),
+                                          fontSize: 16,
+                                          fontWeight: FontWeight.w800,
+                                        ),
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                              Container(
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 8,
+                                  vertical: 4,
+                                ),
+                                decoration: BoxDecoration(
+                                  color: Colors.white.withValues(alpha: 0.14),
+                                  borderRadius: BorderRadius.circular(8),
+                                ),
+                                child: Text(
+                                  '$appliedCount/${payments.length}',
+                                  style: const TextStyle(
+                                    color: Colors.white,
+                                    fontWeight: FontWeight.w700,
+                                    fontSize: 11,
+                                  ),
+                                ),
+                              ),
+                            ],
                           ),
-                        ],
+                        ),
                       ),
-                    ),
+                    ],
                   );
                 }
 
@@ -267,7 +278,7 @@ class RecurringPaymentsScreen extends StatelessWidget {
                 return Padding(
                   padding: const EdgeInsets.only(bottom: 10),
                   child: RepaintBoundary(
-                    child: _buildRecurringCard(context, rec, now),
+                    child: _buildRecurringCard(context, rec, activeRange),
                   ),
                 );
               },
@@ -278,9 +289,14 @@ class RecurringPaymentsScreen extends StatelessWidget {
   Widget _buildRecurringCard(
     BuildContext context,
     RecurringPaymentModel rec,
-    DateTime now,
+    DateTimeRange activeRange,
   ) {
-    final isFullyDone = rec.isFullyProcessedForMonth(now);
+    final isFullyDone = store.isRecurringFullyDoneInRange(rec, activeRange);
+    final isQuincenaDone = store.isRecurringQuincenaDoneInRange(
+      rec,
+      activeRange,
+    );
+    final isDebitedDone = store.isRecurringDebitedInRange(rec, activeRange);
     final statusColor = isFullyDone
         ? context.palette.income
         : context.palette.expense;
@@ -462,8 +478,14 @@ class RecurringPaymentsScreen extends StatelessWidget {
                   rec.quincenaNetAmount,
                   currency: rec.currency,
                 ),
-                isPaid: rec.isQuincenaPaidForMonth(now),
-                onToggle: () => store.toggleRecurringQuincenaThisMonth(rec.id),
+                isPaid: isQuincenaDone,
+                onToggle: () {
+                  if (isQuincenaDone) {
+                    store.toggleRecurringQuincenaThisMonth(rec.id);
+                  } else {
+                    _showCreditSalaryDialog(context, rec, isQuincena: true);
+                  }
+                },
               ),
               const SizedBox(height: 5),
               _buildBiweeklySplitRow(
@@ -474,8 +496,14 @@ class RecurringPaymentsScreen extends StatelessWidget {
                   rec.endOfMonthNetAmount,
                   currency: rec.currency,
                 ),
-                isPaid: rec.isDebitedForMonth(now),
-                onToggle: () => store.toggleRecurringDebitedThisMonth(rec.id),
+                isPaid: isDebitedDone,
+                onToggle: () {
+                  if (isDebitedDone) {
+                    store.toggleRecurringDebitedThisMonth(rec.id);
+                  } else {
+                    _showCreditSalaryDialog(context, rec, isQuincena: false);
+                  }
+                },
               ),
               const SizedBox(height: 6),
               Row(
@@ -537,8 +565,17 @@ class RecurringPaymentsScreen extends StatelessWidget {
                       alignment: Alignment.centerRight,
                       child: InkWell(
                         borderRadius: BorderRadius.circular(6),
-                        onTap: () =>
-                            store.toggleRecurringDebitedThisMonth(rec.id),
+                        onTap: () {
+                          if (rec.isIncome && !isFullyDone) {
+                            _showCreditSalaryDialog(
+                              context,
+                              rec,
+                              isQuincena: false,
+                            );
+                          } else {
+                            store.toggleRecurringDebitedThisMonth(rec.id);
+                          }
+                        },
                         child: Padding(
                           padding: const EdgeInsets.symmetric(
                             horizontal: 6,
@@ -662,6 +699,228 @@ class RecurringPaymentsScreen extends StatelessWidget {
             ),
           ),
         ],
+      ),
+    );
+  }
+
+  void _showCreditSalaryDialog(
+    BuildContext context,
+    RecurringPaymentModel rec, {
+    required bool isQuincena,
+  }) {
+    final recommended = isQuincena
+        ? rec.quincenaNetAmount
+        : (rec.isBiweeklySalary ? rec.endOfMonthNetAmount : rec.netEffectiveAmount);
+    final amountCtrl = TextEditingController(
+      text: recommended.toStringAsFixed(2),
+    );
+    String selectedAccountId = rec.accountId;
+    final availableAccounts = store.accounts
+        .where((a) => a.type != AccountType.credit)
+        .toList();
+    if (availableAccounts.isNotEmpty &&
+        !availableAccounts.any((a) => a.id == selectedAccountId)) {
+      selectedAccountId = availableAccounts.first.id;
+    }
+
+    final breakdownLines = <String>[];
+    if (isQuincena) {
+      breakdownLines.add(
+        '50% Salario base: ${CurrencyFormatter.format(rec.amount / 2.0, currency: rec.currency)}',
+      );
+      if (!rec.deductionsAndBonoAtEndOfMonth) {
+        if (rec.hasBonoDeLey && rec.effectiveBonoDeLey > 0) {
+          breakdownLines.add(
+            '+ 50% Bono de Ley: +${CurrencyFormatter.format(rec.effectiveBonoDeLey / 2.0, currency: rec.currency)}',
+          );
+        }
+        if (rec.calculateIsr && rec.isrDeduction > 0) {
+          breakdownLines.add(
+            '- 50% ISR: -${CurrencyFormatter.format(rec.isrDeduction / 2.0, currency: rec.currency)}',
+          );
+        }
+        if (rec.deductIgss && rec.igssDeduction > 0) {
+          breakdownLines.add(
+            '- 50% IGSS: -${CurrencyFormatter.format(rec.igssDeduction / 2.0, currency: rec.currency)}',
+          );
+        }
+      }
+    } else {
+      breakdownLines.add(
+        rec.isBiweeklySalary
+            ? '50% Salario base: ${CurrencyFormatter.format(rec.amount / 2.0, currency: rec.currency)}'
+            : 'Salario base: ${CurrencyFormatter.format(rec.amount, currency: rec.currency)}',
+      );
+      final bonoFactor =
+          (rec.isBiweeklySalary && !rec.deductionsAndBonoAtEndOfMonth)
+          ? 0.5
+          : 1.0;
+      if (rec.hasBonoDeLey && rec.effectiveBonoDeLey > 0) {
+        breakdownLines.add(
+          '+ Bono de Ley: +${CurrencyFormatter.format(rec.effectiveBonoDeLey * bonoFactor, currency: rec.currency)}',
+        );
+      }
+      if (rec.calculateIsr && rec.isrDeduction > 0) {
+        breakdownLines.add(
+          '- ISR: -${CurrencyFormatter.format(rec.isrDeduction * bonoFactor, currency: rec.currency)}',
+        );
+      }
+      if (rec.deductIgss && rec.igssDeduction > 0) {
+        breakdownLines.add(
+          '- IGSS (4.83%): -${CurrencyFormatter.format(rec.igssDeduction * bonoFactor, currency: rec.currency)}',
+        );
+      }
+    }
+
+    showDialog(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setState) => AlertDialog(
+          title: Text(
+            isQuincena
+                ? 'Acreditar 1ª Quincena'
+                : (rec.isBiweeklySalary
+                      ? 'Acreditar Fin de Mes'
+                      : 'Acreditar ${rec.name}'),
+            style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w800),
+          ),
+          content: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Container(
+                  width: double.infinity,
+                  padding: const EdgeInsets.all(10),
+                  decoration: BoxDecoration(
+                    color: context.palette.incomeSoftBg,
+                    borderRadius: BorderRadius.circular(9),
+                  ),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        'Recomendación con descuentos de ley:',
+                        style: TextStyle(
+                          fontSize: 11,
+                          fontWeight: FontWeight.w700,
+                          color: context.palette.onIncomeSoft,
+                        ),
+                      ),
+                      const SizedBox(height: 4),
+                      ...breakdownLines.map(
+                        (line) => Text(
+                          line,
+                          style: TextStyle(
+                            fontSize: 11,
+                            color: context.palette.onIncomeSoft,
+                          ),
+                        ),
+                      ),
+                      const SizedBox(height: 6),
+                      Row(
+                        children: [
+                          Expanded(
+                            child: Text(
+                              'Recomendado: ${CurrencyFormatter.format(recommended, currency: rec.currency)}',
+                              style: TextStyle(
+                                fontSize: 12.5,
+                                fontWeight: FontWeight.w800,
+                                color: context.palette.income,
+                              ),
+                            ),
+                          ),
+                          TextButton(
+                            style: TextButton.styleFrom(
+                              visualDensity: VisualDensity.compact,
+                              padding: const EdgeInsets.symmetric(horizontal: 6),
+                            ),
+                            onPressed: () {
+                              amountCtrl.text = recommended.toStringAsFixed(2);
+                            },
+                            child: const Text(
+                              'Usar',
+                              style: TextStyle(fontSize: 11.5),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ],
+                  ),
+                ),
+                const SizedBox(height: 12),
+                TextField(
+                  controller: amountCtrl,
+                  autofocus: true,
+                  keyboardType: const TextInputType.numberWithOptions(
+                    decimal: true,
+                  ),
+                  style: const TextStyle(
+                    fontSize: 17,
+                    fontWeight: FontWeight.w800,
+                  ),
+                  decoration: InputDecoration(
+                    labelText: '¿Cuánto se acreditará? (${rec.currency})',
+                    helperText: 'Puedes editarlo si este mes varió el monto',
+                    prefixText: rec.currency == 'USD' ? '\$ ' : 'Q ',
+                  ),
+                ),
+                if (availableAccounts.length > 1) ...[
+                  const SizedBox(height: 12),
+                  const Text(
+                    'Cuenta donde se acreditará:',
+                    style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w600),
+                  ),
+                  const SizedBox(height: 6),
+                  Wrap(
+                    spacing: 6,
+                    runSpacing: 6,
+                    children: availableAccounts.map((a) {
+                      final sel = a.id == selectedAccountId;
+                      return ChoiceChip(
+                        label: Text('${a.emoji} ${a.name}'),
+                        selected: sel,
+                        selectedColor: context.palette.accentFill,
+                        labelStyle: TextStyle(
+                          fontSize: 11,
+                          color: sel ? Colors.white : null,
+                          fontWeight: FontWeight.w600,
+                        ),
+                        onSelected: (_) =>
+                            setState(() => selectedAccountId = a.id),
+                      );
+                    }).toList(),
+                  ),
+                ],
+              ],
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(ctx),
+              child: const Text('Cancelar'),
+            ),
+            FilledButton(
+              style: FilledButton.styleFrom(
+                backgroundColor: AppTheme.incomeSolid,
+                foregroundColor: Colors.white,
+              ),
+              onPressed: () async {
+                final val = double.tryParse(amountCtrl.text.trim()) ?? 0.0;
+                if (val <= 0) return;
+                await store.creditRecurringIncome(
+                  rec.id,
+                  isQuincena: isQuincena,
+                  customAmount: val,
+                  overrideAccountId: selectedAccountId,
+                );
+                if (!ctx.mounted) return;
+                Navigator.pop(ctx);
+              },
+              child: const Text('Acreditar'),
+            ),
+          ],
+        ),
       ),
     );
   }
@@ -793,7 +1052,7 @@ class _RecurringFormPageState extends State<_RecurringFormPage> {
 
     _selectedCurrency = e?.currency ?? widget.store.settings.primaryCurrency;
     _billingDay = e?.billingDay ?? (_isIncome ? 30 : 15);
-    _autoDebit = e?.autoDebit ?? true;
+    _autoDebit = e?.autoDebit ?? (_isIncome ? false : true);
 
     _hasBonoDeLey = e?.hasBonoDeLey ?? (_isIncome ? true : false);
     _calculateIsr = e?.calculateIsr ?? (_isIncome ? true : false);
@@ -964,6 +1223,9 @@ class _RecurringFormPageState extends State<_RecurringFormPage> {
                 setState(() {
                   _isIncome = next == 'income';
                   _isTransfer = next == 'transfer';
+                  if (widget.existing == null) {
+                    _autoDebit = !_isIncome;
+                  }
                   if (_isIncome &&
                       (_nameCtrl.text.trim().isEmpty ||
                           _nameCtrl.text.trim() ==
