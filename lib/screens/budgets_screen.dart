@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import '../models/account_model.dart';
 import '../models/budget_limit_model.dart';
 import '../models/category_model.dart';
 import '../services/finance_store.dart';
@@ -6,14 +7,32 @@ import '../theme/app_theme.dart';
 import '../utils/formatters.dart';
 import 'settings_screen.dart';
 
-class BudgetsScreen extends StatelessWidget {
+class BudgetsScreen extends StatefulWidget {
   final FinanceStore store;
   const BudgetsScreen({super.key, required this.store});
 
   @override
+  State<BudgetsScreen> createState() => _BudgetsScreenState();
+}
+
+class _BudgetsScreenState extends State<BudgetsScreen> {
+  String _filterScope = 'all'; // 'all', 'category', 'card'
+
+  @override
   Widget build(BuildContext context) {
+    final store = widget.store;
     final currency = store.settings.primaryCurrency;
-    final budgets = store.budgets;
+    final allBudgets = store.budgets;
+
+    final filteredBudgets = allBudgets.where((b) {
+      if (_filterScope == 'card') {
+        return b.accountId != null && b.accountId!.isNotEmpty;
+      }
+      if (_filterScope == 'category') {
+        return b.accountId == null || b.accountId!.isEmpty;
+      }
+      return true;
+    }).toList(growable: false);
 
     return Scaffold(
       appBar: AppBar(
@@ -43,7 +62,7 @@ class BudgetsScreen extends StatelessWidget {
           ),
         ],
       ),
-      body: budgets.isEmpty
+      body: allBudgets.isEmpty
           ? Center(
               child: Padding(
                 padding: const EdgeInsets.all(28),
@@ -74,7 +93,7 @@ class BudgetsScreen extends StatelessWidget {
                     ),
                     const SizedBox(height: 6),
                     Text(
-                      'Define un presupuesto mensual por categoría o subcategoría para ver cuánto llevas y si te pasaste.',
+                      'Define un presupuesto mensual por categoría/subcategoría o por tarjeta/cuenta para controlar cuánto llevas gastado.',
                       textAlign: TextAlign.center,
                       style: TextStyle(
                         fontSize: 12,
@@ -84,34 +103,105 @@ class BudgetsScreen extends StatelessWidget {
                       ),
                     ),
                     const SizedBox(height: 16),
-                    FilledButton.icon(
-                      style: FilledButton.styleFrom(
-                        backgroundColor: context.palette.accentFill,
-                        foregroundColor: Colors.white,
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 16,
-                          vertical: 10,
+                    Wrap(
+                      spacing: 8,
+                      runSpacing: 8,
+                      alignment: WrapAlignment.center,
+                      children: [
+                        FilledButton.icon(
+                          style: FilledButton.styleFrom(
+                            backgroundColor: context.palette.accentFill,
+                            foregroundColor: Colors.white,
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 14,
+                              vertical: 10,
+                            ),
+                            textStyle: const TextStyle(
+                              fontSize: 12,
+                              fontWeight: FontWeight.w700,
+                            ),
+                          ),
+                          onPressed: () =>
+                              _showBudgetForm(context, initialByCard: false),
+                          icon: const Icon(Icons.category_outlined, size: 16),
+                          label: const Text('Límite por Categoría'),
                         ),
-                        textStyle: const TextStyle(
-                          fontSize: 12.5,
-                          fontWeight: FontWeight.w600,
+                        OutlinedButton.icon(
+                          style: OutlinedButton.styleFrom(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 14,
+                              vertical: 10,
+                            ),
+                            textStyle: const TextStyle(
+                              fontSize: 12,
+                              fontWeight: FontWeight.w700,
+                            ),
+                          ),
+                          onPressed: () =>
+                              _showBudgetForm(context, initialByCard: true),
+                          icon: const Icon(
+                            Icons.credit_card_outlined,
+                            size: 16,
+                          ),
+                          label: const Text('Límite por Tarjeta'),
                         ),
-                      ),
-                      onPressed: () => _showBudgetForm(context),
-                      icon: const Icon(Icons.add_rounded, size: 16),
-                      label: const Text('Crear límite'),
+                      ],
                     ),
                   ],
                 ),
               ),
             )
-          : ListView.separated(
+          : ListView(
               padding: const EdgeInsets.fromLTRB(14, 12, 14, 88),
-              itemCount: budgets.length,
-              separatorBuilder: (_, _) => const SizedBox(height: 10),
-              itemBuilder: (context, index) => RepaintBoundary(
-                child: _buildBudgetCard(context, budgets[index], currency),
-              ),
+              children: [
+                SizedBox(
+                  width: double.infinity,
+                  child: SegmentedButton<String>(
+                    showSelectedIcon: false,
+                    segments: [
+                      ButtonSegment(
+                        value: 'all',
+                        label: Text('Todos (${allBudgets.length})'),
+                      ),
+                      const ButtonSegment(
+                        value: 'category',
+                        label: Text('Categorías'),
+                      ),
+                      const ButtonSegment(
+                        value: 'card',
+                        label: Text('Tarjetas'),
+                      ),
+                    ],
+                    selected: {_filterScope},
+                    onSelectionChanged: (s) =>
+                        setState(() => _filterScope = s.first),
+                  ),
+                ),
+                const SizedBox(height: 10),
+                if (filteredBudgets.isEmpty)
+                  Card(
+                    child: Padding(
+                      padding: const EdgeInsets.all(24),
+                      child: Center(
+                        child: Text(
+                          'No hay límites en este filtro.',
+                          style: TextStyle(
+                            fontSize: 12,
+                            color: context.palette.textMuted,
+                          ),
+                        ),
+                      ),
+                    ),
+                  )
+                else
+                  for (final budget in filteredBudgets)
+                    Padding(
+                      padding: const EdgeInsets.only(bottom: 10),
+                      child: RepaintBoundary(
+                        child: _buildBudgetCard(context, budget, currency),
+                      ),
+                    ),
+              ],
             ),
     );
   }
@@ -121,12 +211,14 @@ class BudgetsScreen extends StatelessWidget {
     BudgetLimitModel budget,
     String currency,
   ) {
+    final store = widget.store;
     final spent = store.calculateBudgetSpent(budget);
     final limit = budget.monthlyLimit;
     final exceeded = spent > limit;
     final remaining = limit - spent;
     final ratio = limit > 0 ? (spent / limit).clamp(0.0, 1.0) : 0.0;
     final cat = store.getCategoryById(budget.categoryId);
+    final acc = store.getAccountById(budget.accountId);
 
     final palette = context.palette;
     final statusColor = exceeded
@@ -140,6 +232,19 @@ class BudgetsScreen extends StatelessWidget {
         : ratio >= 0.85
         ? palette.warningSoftBg
         : palette.incomeSoftBg;
+
+    String scopeSubtitle;
+    if (acc != null && cat != null) {
+      scopeSubtitle =
+          '${acc.emoji} ${acc.name} • ${cat.name}${budget.subcategory != null ? ' (${budget.subcategory})' : ''}';
+    } else if (acc != null) {
+      scopeSubtitle = 'Tarjeta/Cuenta: ${acc.emoji} ${acc.name}';
+    } else if (cat != null) {
+      scopeSubtitle =
+          '${cat.name}${budget.subcategory != null ? ' • ${budget.subcategory}' : ' • Todas las cuentas'}';
+    } else {
+      scopeSubtitle = 'Todos los gastos generales';
+    }
 
     return Card(
       child: Padding(
@@ -177,9 +282,7 @@ class BudgetsScreen extends StatelessWidget {
                         ),
                       ),
                       Text(
-                        cat == null
-                            ? 'Todos los gastos'
-                            : '${cat.name}${budget.subcategory != null ? ' • ${budget.subcategory}' : ''}',
+                        scopeSubtitle,
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
                         style: TextStyle(
@@ -313,11 +416,19 @@ class BudgetsScreen extends StatelessWidget {
     );
   }
 
-  void _showBudgetForm(BuildContext context, {BudgetLimitModel? existing}) {
+  void _showBudgetForm(
+    BuildContext context, {
+    BudgetLimitModel? existing,
+    bool initialByCard = false,
+  }) {
     Navigator.of(context).push(
       MaterialPageRoute(
         fullscreenDialog: true,
-        builder: (_) => _BudgetFormPage(store: store, existing: existing),
+        builder: (_) => _BudgetFormPage(
+          store: widget.store,
+          existing: existing,
+          initialByCard: initialByCard,
+        ),
       ),
     );
   }
@@ -326,7 +437,13 @@ class BudgetsScreen extends StatelessWidget {
 class _BudgetFormPage extends StatefulWidget {
   final FinanceStore store;
   final BudgetLimitModel? existing;
-  const _BudgetFormPage({required this.store, this.existing});
+  final bool initialByCard;
+
+  const _BudgetFormPage({
+    required this.store,
+    this.existing,
+    this.initialByCard = false,
+  });
 
   @override
   State<_BudgetFormPage> createState() => _BudgetFormPageState();
@@ -335,6 +452,8 @@ class _BudgetFormPage extends StatefulWidget {
 class _BudgetFormPageState extends State<_BudgetFormPage> {
   late TextEditingController _nameCtrl;
   late TextEditingController _limitCtrl;
+  late bool _byCardMode;
+  String? _selectedAccountId;
   String? _selectedCatId;
   String? _selectedSub;
   late int _selectedColor;
@@ -344,14 +463,41 @@ class _BudgetFormPageState extends State<_BudgetFormPage> {
   void initState() {
     super.initState();
     final e = widget.existing;
-    _nameCtrl = TextEditingController(text: e?.name ?? '');
+    _byCardMode = e != null
+        ? (e.accountId != null && e.accountId!.isNotEmpty)
+        : widget.initialByCard;
+
+    _selectedAccountId = e?.accountId;
+    if (_byCardMode &&
+        _selectedAccountId == null &&
+        widget.store.accounts.isNotEmpty) {
+      final creditCard = widget.store.accounts.firstWhere(
+        (a) => a.type == AccountType.credit,
+        orElse: () => widget.store.accounts.first,
+      );
+      _selectedAccountId = creditCard.id;
+    }
+
+    final initialAcc = widget.store.getAccountById(_selectedAccountId);
+
+    _nameCtrl = TextEditingController(
+      text:
+          e?.name ??
+          (_byCardMode && initialAcc != null
+              ? 'Límite ${initialAcc.name}'
+              : ''),
+    );
     _limitCtrl = TextEditingController(
       text: e != null ? e.monthlyLimit.toStringAsFixed(2) : '',
     );
     _selectedCatId = e?.categoryId;
     _selectedSub = e?.subcategory;
-    _selectedColor = e?.colorValue ?? AppTheme.accountSolidColors[1];
-    _selectedEmoji = e?.emoji ?? '🎯';
+    _selectedColor =
+        e?.colorValue ??
+        initialAcc?.colorValue ??
+        AppTheme.accountSolidColors[1];
+    _selectedEmoji =
+        e?.emoji ?? initialAcc?.emoji ?? (_byCardMode ? '💳' : '🎯');
   }
 
   @override
@@ -359,6 +505,31 @@ class _BudgetFormPageState extends State<_BudgetFormPage> {
     _nameCtrl.dispose();
     _limitCtrl.dispose();
     super.dispose();
+  }
+
+  void _onModeChanged(bool byCard) {
+    setState(() {
+      _byCardMode = byCard;
+      if (byCard) {
+        if (_selectedAccountId == null && widget.store.accounts.isNotEmpty) {
+          final creditCard = widget.store.accounts.firstWhere(
+            (a) => a.type == AccountType.credit,
+            orElse: () => widget.store.accounts.first,
+          );
+          _selectedAccountId = creditCard.id;
+          _selectedColor = creditCard.colorValue;
+          _selectedEmoji = creditCard.emoji;
+          if (_nameCtrl.text.trim().isEmpty) {
+            _nameCtrl.text = 'Límite ${creditCard.name}';
+          }
+        }
+      } else {
+        _selectedAccountId = null;
+        if (_nameCtrl.text.startsWith('Límite ')) {
+          _nameCtrl.text = '';
+        }
+      }
+    });
   }
 
   @override
@@ -377,6 +548,28 @@ class _BudgetFormPageState extends State<_BudgetFormPage> {
       body: ListView(
         padding: const EdgeInsets.fromLTRB(14, 12, 14, 32),
         children: [
+          // 1. Mode Selector: Por Categoría vs Por Tarjeta / Cuenta
+          SizedBox(
+            width: double.infinity,
+            child: SegmentedButton<bool>(
+              showSelectedIcon: false,
+              segments: const [
+                ButtonSegment(
+                  value: false,
+                  label: Text('Por Categoría'),
+                ),
+                ButtonSegment(
+                  value: true,
+                  label: Text('Por Tarjeta / Cuenta'),
+                ),
+              ],
+              selected: {_byCardMode},
+              onSelectionChanged: (s) => _onModeChanged(s.first),
+            ),
+          ),
+          const SizedBox(height: 12),
+
+          // 2. Name & Monthly Limit Amount
           Card(
             child: Padding(
               padding: const EdgeInsets.all(14),
@@ -385,9 +578,11 @@ class _BudgetFormPageState extends State<_BudgetFormPage> {
                   TextField(
                     controller: _nameCtrl,
                     style: const TextStyle(fontSize: 13.5),
-                    decoration: const InputDecoration(
+                    decoration: InputDecoration(
                       labelText: 'Nombre del límite *',
-                      hintText: 'Ej. Salidas del mes, Restaurantes...',
+                      hintText: _byCardMode
+                          ? 'Ej. Límite Visa Dúo, Tope Tarjeta Gasolina...'
+                          : 'Ej. Salidas del mes, Restaurantes...',
                     ),
                   ),
                   const SizedBox(height: 10),
@@ -399,7 +594,7 @@ class _BudgetFormPageState extends State<_BudgetFormPage> {
                     ),
                     decoration: InputDecoration(
                       labelText:
-                          'Monto mensual (${widget.store.settings.primaryCurrency}) *',
+                          'Monto máximo mensual (${widget.store.settings.primaryCurrency}) *',
                       hintText: '1000.00',
                     ),
                   ),
@@ -407,10 +602,83 @@ class _BudgetFormPageState extends State<_BudgetFormPage> {
               ),
             ),
           ),
+
+          // 3. Card / Account Selector
+          if (widget.store.accounts.isNotEmpty) ...[
+            const SizedBox(height: 14),
+            Text(
+              _byCardMode
+                  ? 'Selecciona la tarjeta o cuenta a limitar *'
+                  : 'Tarjeta o cuenta (Opcional)',
+              style: const TextStyle(
+                fontWeight: FontWeight.w700,
+                fontSize: 12.5,
+              ),
+            ),
+            const SizedBox(height: 6),
+            Wrap(
+              spacing: 6,
+              runSpacing: 6,
+              children: [
+                if (!_byCardMode)
+                  ChoiceChip(
+                    label: const Text('💳 Todas las cuentas'),
+                    selected: _selectedAccountId == null,
+                    selectedColor: context.palette.accentFill,
+                    labelStyle: TextStyle(
+                      fontSize: 11.5,
+                      color: _selectedAccountId == null ? Colors.white : null,
+                      fontWeight: FontWeight.w600,
+                    ),
+                    onSelected: (_) {
+                      setState(() => _selectedAccountId = null);
+                    },
+                  ),
+                ...widget.store.accounts.map((acc) {
+                  final selected = _selectedAccountId == acc.id;
+                  final typeBadge = acc.type == AccountType.credit
+                      ? ' (T. Crédito)'
+                      : '';
+                  return ChoiceChip(
+                    label: Text('${acc.emoji} ${acc.name}$typeBadge'),
+                    selected: selected,
+                    selectedColor: Color(acc.colorValue),
+                    labelStyle: TextStyle(
+                      fontSize: 11.5,
+                      color: selected ? Colors.white : null,
+                      fontWeight: FontWeight.w600,
+                    ),
+                    onSelected: (_) {
+                      setState(() {
+                        final prevAcc = widget.store.getAccountById(
+                          _selectedAccountId,
+                        );
+                        _selectedAccountId = acc.id;
+                        if (_byCardMode) {
+                          _selectedColor = acc.colorValue;
+                          _selectedEmoji = acc.emoji;
+                          final currentText = _nameCtrl.text.trim();
+                          if (currentText.isEmpty ||
+                              (prevAcc != null &&
+                                  currentText == 'Límite ${prevAcc.name}')) {
+                            _nameCtrl.text = 'Límite ${acc.name}';
+                          }
+                        }
+                      });
+                    },
+                  );
+                }),
+              ],
+            ),
+          ],
+
+          // 4. Category & Subcategory Selector
           const SizedBox(height: 14),
-          const Text(
-            'Categoría',
-            style: TextStyle(fontWeight: FontWeight.w700, fontSize: 12.5),
+          Text(
+            _byCardMode
+                ? 'Categoría en esta tarjeta (Opcional)'
+                : 'Categoría a limitar',
+            style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 12.5),
           ),
           const SizedBox(height: 6),
           Wrap(
@@ -418,7 +686,11 @@ class _BudgetFormPageState extends State<_BudgetFormPage> {
             runSpacing: 6,
             children: [
               ChoiceChip(
-                label: const Text('📊 Todos los gastos'),
+                label: Text(
+                  _byCardMode
+                      ? '📊 Todos los gastos de la tarjeta'
+                      : '📊 Todos los gastos',
+                ),
                 selected: _selectedCatId == null,
                 selectedColor: context.palette.accentFill,
                 labelStyle: TextStyle(
@@ -448,6 +720,10 @@ class _BudgetFormPageState extends State<_BudgetFormPage> {
                     setState(() {
                       _selectedCatId = c.id;
                       _selectedSub = null;
+                      if (!_byCardMode) {
+                        _selectedColor = c.colorValue;
+                        _selectedEmoji = c.emoji;
+                      }
                     });
                   },
                 );
@@ -493,6 +769,83 @@ class _BudgetFormPageState extends State<_BudgetFormPage> {
               ],
             ),
           ],
+
+          // 5. Color & Emoji customization
+          const SizedBox(height: 14),
+          const Text(
+            'Color e ícono del límite',
+            style: TextStyle(fontWeight: FontWeight.w700, fontSize: 12.5),
+          ),
+          const SizedBox(height: 6),
+          Card(
+            child: Padding(
+              padding: const EdgeInsets.all(14),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Wrap(
+                    spacing: 8,
+                    runSpacing: 8,
+                    children: AppTheme.accountSolidColors.take(12).map((col) {
+                      final sel = _selectedColor == col;
+                      return GestureDetector(
+                        onTap: () => setState(() => _selectedColor = col),
+                        child: Container(
+                          width: 28,
+                          height: 28,
+                          decoration: BoxDecoration(
+                            color: Color(col),
+                            shape: BoxShape.circle,
+                            border: Border.all(
+                              color: sel
+                                  ? Theme.of(context).colorScheme.onSurface
+                                  : Colors.transparent,
+                              width: 2,
+                            ),
+                          ),
+                          child: sel
+                              ? const Icon(
+                                  Icons.check,
+                                  color: Colors.white,
+                                  size: 14,
+                                )
+                              : null,
+                        ),
+                      );
+                    }).toList(),
+                  ),
+                  const SizedBox(height: 10),
+                  Wrap(
+                    spacing: 6,
+                    runSpacing: 6,
+                    children: const [
+                      '🎯',
+                      '💳',
+                      '🍽️',
+                      '🍔',
+                      '🎬',
+                      '⛽',
+                      '🛍️',
+                      '☕',
+                      '🚨',
+                      '🏦',
+                      '💎',
+                      '🏠',
+                    ].map((em) {
+                      final sel = _selectedEmoji == em;
+                      return ChoiceChip(
+                        label: Text(em),
+                        selected: sel,
+                        selectedColor: Color(_selectedColor),
+                        onSelected: (_) => setState(() => _selectedEmoji = em),
+                      );
+                    }).toList(),
+                  ),
+                ],
+              ),
+            ),
+          ),
+
           const SizedBox(height: 18),
           FilledButton(
             style: FilledButton.styleFrom(
@@ -526,10 +879,20 @@ class _BudgetFormPageState extends State<_BudgetFormPage> {
       return;
     }
 
+    if (_byCardMode && _selectedAccountId == null) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Selecciona la tarjeta o cuenta para este límite.'),
+        ),
+      );
+      return;
+    }
+
     widget.store.saveBudgetLimit(
       id: widget.existing?.id,
       name: name,
       monthlyLimit: amount,
+      accountId: _selectedAccountId,
       categoryId: _selectedCatId,
       subcategory: _selectedSub,
       colorValue: _selectedColor,

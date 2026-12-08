@@ -165,6 +165,21 @@ void main() {
       expect(smsDet.subcategory, 'Gasolina');
       expect(store.accounts[1].currentBalance, closeTo(372.0, 0.01));
       expect(store.accounts[1].accumulatedCashback, closeTo(28.0, 0.01));
+
+      // Test Banco GTC SMS format with "¤." currency symbol and "con la cuenta 4521"
+      final gtcDet = await store.processRawPaymentMessage(
+        source: 'bank_sms',
+        title: 'Banco GTC',
+        body:
+            'BANCO GTC: Consumo tarjeta credito con la cuenta 4521 No. autorizacion: 00004971 Monto: ¤. 3.59 Localidad: STEAMGAMES.COM 4259522 BELLEVUE US\nBANCO GTC: Consumo tarjeta credito con la cuenta 4521 No. autorizacion: 00004971 Monto: ¤. 3.59 Localidad: STEAMGAMES.COM 4259522 BELLEVUE US',
+      );
+      expect(gtcDet, isNotNull);
+      expect(gtcDet!.isApplied, isTrue);
+      expect(gtcDet.amount, closeTo(3.59, 0.01));
+      expect(gtcDet.currency, 'USD');
+      expect(gtcDet.cardLast4, '4521');
+      expect(gtcDet.categoryId, 'cat_entretenimiento');
+      expect(gtcDet.subcategory, 'Videojuegos');
       await store.saveBudgetLimit(
         name: 'Salidas del mes',
         monthlyLimit: 1000,
@@ -172,6 +187,20 @@ void main() {
         subcategory: 'Restaurantes',
         colorValue: 0xFF1D4ED8,
         emoji: '🍽️',
+      );
+      await store.saveBudgetLimit(
+        name: 'Límite Tarjeta Gasolina',
+        monthlyLimit: 600,
+        accountId: store.accounts[1].id,
+        categoryId: null,
+        subcategory: null,
+        colorValue: 0xFF1D4ED8,
+        emoji: '⛽',
+      );
+      // Card 2 has Q300 + Q100 = Q400 in expenses
+      expect(
+        store.calculateBudgetSpent(store.budgets.last),
+        closeTo(400.0, 0.01),
       );
       await store.saveRecurringPayment(
         name: 'Internet Residencial',
@@ -264,8 +293,16 @@ void main() {
       await tester.tap(find.text('💳 Tarjeta Visa Dúo'));
       await tester.pumpAndSettle();
 
-      // Navigate to Budgets tab
+      // Navigate to Budgets tab and test card-based limit form
       await tester.tap(find.text('Límites'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Tarjetas'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Nuevo'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Por Tarjeta / Cuenta'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byType(CloseButton));
       await tester.pumpAndSettle();
 
       // Navigate to Recurring tab and test opening the Salary/Recurring/Transfer form

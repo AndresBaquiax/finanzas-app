@@ -316,20 +316,28 @@ class SettingsScreen extends StatelessWidget {
               children: [
                 ListTile(
                   dense: true,
-                  leading: const Icon(Icons.upload_file_outlined, size: 19),
+                  leading: const Icon(Icons.download_for_offline_outlined, size: 20),
                   title: const Text(
-                    'Exportar respaldo (JSON)',
+                    'Exportar respaldo (.json)',
                     style: TextStyle(fontWeight: FontWeight.w600, fontSize: 13),
+                  ),
+                  subtitle: const Text(
+                    'Descargar archivo JSON o copiar respaldo',
+                    style: TextStyle(fontSize: 11.5),
                   ),
                   onTap: () => _showExportDialog(context),
                 ),
                 const Divider(height: 1),
                 ListTile(
                   dense: true,
-                  leading: const Icon(Icons.download_outlined, size: 19),
+                  leading: const Icon(Icons.file_open_outlined, size: 20),
                   title: const Text(
-                    'Importar respaldo',
+                    'Importar respaldo (.json)',
                     style: TextStyle(fontWeight: FontWeight.w600, fontSize: 13),
+                  ),
+                  subtitle: const Text(
+                    'Cargar archivo JSON desde el teléfono o pegar texto',
+                    style: TextStyle(fontSize: 11.5),
                   ),
                   onTap: () => _showImportDialog(context),
                 ),
@@ -487,33 +495,71 @@ class SettingsScreen extends StatelessWidget {
     showDialog(
       context: context,
       builder: (ctx) => AlertDialog(
-        title: const Text('Exportar Respaldo', style: TextStyle(fontSize: 16)),
+        title: const Text(
+          'Exportar Respaldo (.json)',
+          style: TextStyle(fontSize: 16),
+        ),
         content: SizedBox(
           width: 400,
-          child: SingleChildScrollView(
-            child: SelectableText(
-              json,
-              style: const TextStyle(fontFamily: 'monospace', fontSize: 11),
-            ),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              const Text(
+                'Guarda el archivo .json en la carpeta Descargas de tu teléfono o cópialo al portapapeles.',
+                style: TextStyle(fontSize: 12),
+              ),
+              const SizedBox(height: 12),
+              SizedBox(
+                width: double.infinity,
+                child: FilledButton.icon(
+                  style: FilledButton.styleFrom(
+                    backgroundColor: AppTheme.incomeSolid,
+                    foregroundColor: Colors.white,
+                    padding: const EdgeInsets.symmetric(vertical: 11),
+                  ),
+                  onPressed: () async {
+                    Navigator.pop(ctx);
+                    final saved = await store.exportBackupJsonToFile();
+                    if (!context.mounted) return;
+                    ScaffoldMessenger.of(context).showSnackBar(
+                      SnackBar(
+                        content: Text(
+                          saved
+                              ? 'Archivo JSON guardado correctamente.'
+                              : 'Descarga cancelada o no completada.',
+                        ),
+                      ),
+                    );
+                  },
+                  icon: const Icon(Icons.download_rounded, size: 17),
+                  label: const Text('Descargar archivo .json'),
+                ),
+              ),
+              const SizedBox(height: 8),
+              SizedBox(
+                width: double.infinity,
+                child: OutlinedButton.icon(
+                  onPressed: () {
+                    Clipboard.setData(ClipboardData(text: json));
+                    Navigator.pop(ctx);
+                    ScaffoldMessenger.of(context).showSnackBar(
+                      const SnackBar(
+                        content: Text('Respaldo copiado al portapapeles.'),
+                      ),
+                    );
+                  },
+                  icon: const Icon(Icons.copy_rounded, size: 16),
+                  label: const Text('Copiar texto JSON'),
+                ),
+              ),
+            ],
           ),
         ),
         actions: [
           TextButton(
             onPressed: () => Navigator.pop(ctx),
             child: const Text('Cerrar'),
-          ),
-          FilledButton.icon(
-            onPressed: () {
-              Clipboard.setData(ClipboardData(text: json));
-              Navigator.pop(ctx);
-              ScaffoldMessenger.of(context).showSnackBar(
-                const SnackBar(
-                  content: Text('Respaldo copiado al portapapeles.'),
-                ),
-              );
-            },
-            icon: const Icon(Icons.copy, size: 15),
-            label: const Text('Copiar'),
           ),
         ],
       ),
@@ -525,12 +571,56 @@ class SettingsScreen extends StatelessWidget {
     showDialog(
       context: context,
       builder: (ctx) => AlertDialog(
-        title: const Text('Importar Respaldo', style: TextStyle(fontSize: 16)),
-        content: TextField(
-          controller: ctrl,
-          maxLines: 5,
-          decoration: const InputDecoration(
-            hintText: 'Pega aquí el respaldo JSON...',
+        title: const Text(
+          'Importar Respaldo (.json)',
+          style: TextStyle(fontSize: 16),
+        ),
+        content: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              SizedBox(
+                width: double.infinity,
+                child: FilledButton.icon(
+                  style: FilledButton.styleFrom(
+                    backgroundColor: context.palette.accentFill,
+                    foregroundColor: Colors.white,
+                    padding: const EdgeInsets.symmetric(vertical: 11),
+                  ),
+                  onPressed: () async {
+                    Navigator.pop(ctx);
+                    final result = await store.importBackupJsonFromFile();
+                    if (!context.mounted || result == null) return;
+                    ScaffoldMessenger.of(context).showSnackBar(
+                      SnackBar(
+                        content: Text(
+                          result
+                              ? 'Archivo JSON cargado y restaurado correctamente.'
+                              : 'El archivo seleccionado no es un respaldo JSON válido.',
+                        ),
+                      ),
+                    );
+                  },
+                  icon: const Icon(Icons.folder_open_rounded, size: 17),
+                  label: const Text('Seleccionar archivo .json'),
+                ),
+              ),
+              const SizedBox(height: 14),
+              const Text(
+                'O pega el contenido JSON manualmente:',
+                style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w600),
+              ),
+              const SizedBox(height: 6),
+              TextField(
+                controller: ctrl,
+                maxLines: 4,
+                style: const TextStyle(fontSize: 12),
+                decoration: const InputDecoration(
+                  hintText: 'Pega aquí el respaldo JSON...',
+                ),
+              ),
+            ],
           ),
         ),
         actions: [
@@ -540,7 +630,9 @@ class SettingsScreen extends StatelessWidget {
           ),
           FilledButton(
             onPressed: () async {
-              final ok = await store.importBackupJson(ctrl.text.trim());
+              final raw = ctrl.text.trim();
+              if (raw.isEmpty) return;
+              final ok = await store.importBackupJson(raw);
               if (!context.mounted) return;
               Navigator.pop(ctx);
               ScaffoldMessenger.of(context).showSnackBar(
@@ -551,7 +643,7 @@ class SettingsScreen extends StatelessWidget {
                 ),
               );
             },
-            child: const Text('Importar'),
+            child: const Text('Importar texto'),
           ),
         ],
       ),

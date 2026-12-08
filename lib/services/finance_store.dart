@@ -799,7 +799,10 @@ class FinanceStore extends ChangeNotifier {
     _transactions.removeWhere(
       (t) => t.accountId == accountId || t.targetAccountId == accountId,
     );
-    _recurringPayments.removeWhere((r) => r.accountId == accountId);
+    _recurringPayments.removeWhere(
+      (r) => r.accountId == accountId || r.targetAccountId == accountId,
+    );
+    _budgets.removeWhere((b) => b.accountId == accountId);
     if (!_accounts.any((a) => a.isDefault) && _accounts.isNotEmpty) {
       _accounts[0] = _accounts[0].copyWith(isDefault: true);
     }
@@ -809,6 +812,7 @@ class FinanceStore extends ChangeNotifier {
       _persistAccounts(),
       _persistTransactions(),
       _persistRecurring(),
+      _persistBudgets(),
     ]);
   }
 
@@ -1150,6 +1154,7 @@ class FinanceStore extends ChangeNotifier {
     String? id,
     required String name,
     required double monthlyLimit,
+    String? accountId,
     String? categoryId,
     String? subcategory,
     required int colorValue,
@@ -1161,8 +1166,12 @@ class FinanceStore extends ChangeNotifier {
         _budgets[idx] = _budgets[idx].copyWith(
           name: name,
           monthlyLimit: monthlyLimit,
+          accountId: accountId,
+          clearAccount: accountId == null,
           categoryId: categoryId,
+          clearCategory: categoryId == null,
           subcategory: subcategory,
+          clearSubcategory: subcategory == null,
           colorValue: colorValue,
           emoji: emoji,
         );
@@ -1173,6 +1182,7 @@ class FinanceStore extends ChangeNotifier {
           id: _genId('bud'),
           name: name,
           monthlyLimit: monthlyLimit,
+          accountId: accountId,
           categoryId: categoryId,
           subcategory: subcategory,
           colorValue: colorValue,
@@ -1371,6 +1381,9 @@ class FinanceStore extends ChangeNotifier {
 
   double calculateBudgetSpent(BudgetLimitModel budget, {DateTime? month}) {
     final ref = month ?? DateTime.now();
+    final filterAcc = budget.accountId != null && budget.accountId!.isNotEmpty
+        ? budget.accountId
+        : null;
     final filterCat = budget.categoryId != null && budget.categoryId!.isNotEmpty
         ? budget.categoryId
         : null;
@@ -1383,6 +1396,7 @@ class FinanceStore extends ChangeNotifier {
     for (final tx in _transactions) {
       if (tx.type != TransactionType.expense) continue;
       if (tx.date.year != ref.year || tx.date.month != ref.month) continue;
+      if (filterAcc != null && tx.accountId != filterAcc) continue;
       if (filterCat != null && tx.categoryId != filterCat) continue;
       if (filterSub != null && tx.subcategory.toLowerCase() != filterSub) {
         continue;
@@ -1736,6 +1750,38 @@ class FinanceStore extends ChangeNotifier {
       notifyListeners();
       await _persistAll();
       return true;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  Future<bool> exportBackupJsonToFile() async {
+    try {
+      final now = DateTime.now();
+      final dateStr =
+          '${now.year}-${now.month.toString().padLeft(2, '0')}-${now.day.toString().padLeft(2, '0')}';
+      final fileName = 'finanzas_respaldo_$dateStr.json';
+      final content = exportBackupJson();
+
+      final saved = await _detectorChannel.invokeMethod<bool>(
+        'saveJsonFile',
+        <String, dynamic>{'fileName': fileName, 'content': content},
+      );
+      return saved ?? false;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  Future<bool?> importBackupJsonFromFile() async {
+    try {
+      final jsonContent = await _detectorChannel.invokeMethod<String>(
+        'openJsonFile',
+      );
+      if (jsonContent == null || jsonContent.trim().isEmpty) {
+        return null; // User cancelled picker
+      }
+      return await importBackupJson(jsonContent);
     } catch (_) {
       return false;
     }

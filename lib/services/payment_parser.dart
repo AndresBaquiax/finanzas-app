@@ -3,23 +3,33 @@ import '../models/category_model.dart';
 import '../models/detected_payment_model.dart';
 
 class PaymentParser {
+  // Priority 1: Labeled amount such as "Monto: ¤. 3.59", "Monto: Q. 150.00", "Total: $12.00"
+  static final RegExp _labeledAmountRegex = RegExp(
+    r'(?:monto|valor|total|consumo\s+por|compra\s+por|pagaste|pago\s+de)\s*:?\s*(GTQ|USD|US\$|Q\.?|\$\.?|¤\.?)?\s*(\d{1,3}(?:,\d{3})*(?:\.\d{1,2})?|\d+(?:\.\d{1,2})?)',
+    caseSensitive: false,
+  );
+
+  // Priority 2: Currency symbol directly before amount such as "Q85.00", "¤. 3.59", "$10.00", "GTQ 200.00"
   static final RegExp _amountWithSymbolRegex = RegExp(
-    r'(?:(GTQ|USD|US\$|Q\.?|\$)\s*)(\d{1,3}(?:,\d{3})*(?:\.\d{1,2})?|\d+(?:\.\d{1,2})?)',
+    r'(?:(GTQ|USD|US\$|Q\.?|\$\.?|¤\.?)\s*)(\d{1,3}(?:,\d{3})*(?:\.\d{1,2})?|\d+(?:\.\d{1,2})?)',
     caseSensitive: false,
   );
 
-  static final RegExp _fallbackAmountRegex = RegExp(
-    r'(?:por|monto|de|total)\s*:?\s*(\d{1,3}(?:,\d{3})*(?:\.\d{2})|\d+\.\d{2})',
-    caseSensitive: false,
-  );
-
+  // Card or Account 4 digits: "con la cuenta 2171", "tarjeta *2171", "•••• 2171", "terminada en 2171"
   static final RegExp _cardLast4Regex = RegExp(
-    r'(?:[•*xX#]{1,4}\s*|\bterminada\s+en\s+[•*xX#\s]*|\btarjeta\s+(?:no\.?\s*)?[•*xX#\s]*|\bt\.?c\.?\s*[•*xX#\s]*)(\d{4})\b',
+    r'(?:[•*xX#]{1,4}\s*|\bterminada\s+en\s+[•*xX#\s]*|\b(?:con\s+la\s+|de\s+la\s+)?cuenta\s+(?:no\.?\s*)?[•*xX#\s]*|\btarjeta\s+(?:de\s+)?(?:credito\s+|crédito\s+|debito\s+|débito\s+)?(?:no\.?\s*)?[•*xX#\s]*|\bt\.?c\.?\s*[•*xX#\s]*)(\d{4})\b',
     caseSensitive: false,
   );
 
+  // Labeled merchant/locality such as "Localidad: STEAMGAMES.COM 4259522 BELLEVUE US"
+  static final RegExp _labeledMerchantRegex = RegExp(
+    r'(?:localidad|comercio|establecimiento|lugar)\s*:\s*([^\n\r]+?)(?=\s+(?:monto\b|no\.?\s*aut|fecha\b|hora\b|banco\b|consumo\b)|$)',
+    caseSensitive: false,
+  );
+
+  // Unlabeled merchant in body such as "en GASOLINERA SHELL con tarjeta"
   static final RegExp _merchantInBodyRegex = RegExp(
-    r'\ben\s+([A-Za-z0-9ÁÉÍÓÚÑáéíóúñ&\-\.\s]{2,32}?)(?=\s+(?:con\b|el\b|por\b|tarjeta\b|t\.c\.|aut|ref|fecha|hora|\d{2}[\/\-]\d{2})|[,\.;]|$)',
+    r'\ben\s+([A-Za-z0-9ÁÉÍÓÚÑáéíóúñ&\-\.\*\s]{2,36}?)(?=\s+(?:con\b|el\b|por\b|tarjeta\b|cuenta\b|t\.c\.|aut|ref|fecha|hora|\d{2}[\/\-]\d{2})|[,\.;]|$)',
     caseSensitive: false,
   );
 
@@ -34,54 +44,70 @@ class PaymentParser {
     required List<CategoryModel> expenseCategories,
     required String defaultCurrency,
   }) {
-    final fullText = '$title $body'.trim();
+    final cleanTitle = title.trim();
+    final cleanBody = _deduplicateRepeatedText(body.trim());
+    final fullText = '$cleanTitle $cleanBody'.trim();
     if (fullText.isEmpty) return null;
 
-    // 1. Extract Currency & Amount
-    String currency = defaultCurrency;
-    double? amount;
-
-    final match = _amountWithSymbolRegex.firstMatch(fullText);
-    if (match != null) {
-      final rawSymbol = (match.group(1) ?? '').toUpperCase();
-      final rawNumber = (match.group(2) ?? '').replaceAll(',', '');
-      amount = double.tryParse(rawNumber);
-      if (rawSymbol.contains('USD') || rawSymbol.contains('\$')) {
-        currency = 'USD';
-      } else if (rawSymbol.contains('Q') || rawSymbol.contains('GTQ')) {
-        currency = 'GTQ';
-      }
-    } else {
-      final fallback = _fallbackAmountRegex.firstMatch(fullText);
-      if (fallback != null) {
-        final rawNumber = (fallback.group(1) ?? '').replaceAll(',', '');
-        amount = double.tryParse(rawNumber);
-      }
-    }
-
-    if (amount == null || amount <= 0) return null;
-
-    // 2. Extract Card Last 4 Digits
+    // 1. Extract Card Last 4 Digits
     String? cardLast4;
     final cardMatch = _cardLast4Regex.firstMatch(fullText);
     if (cardMatch != null) {
       cardLast4 = cardMatch.group(1);
     }
 
-    // 3. Extract Merchant / Commerce Name
-    String merchant = _extractMerchant(
+    // 2. Extract Merchant / Commerce Name
+    final merchant = _extractMerchant(
       source: source,
-      title: title,
-      body: body,
+      title: cleanTitle,
+      body: cleanBody,
     );
 
-    // 4. Match Account (by last 4 digits, by account name in text, or default account)
-    AccountModel? matchedAccount = _matchAccount(
+    // 3. Match Account (by last 4 digits, by account name in text, or default account)
+    final matchedAccount = _matchAccount(
       accounts: accounts,
       cardLast4: cardLast4,
       fullText: fullText,
       isWallet: source == 'google_wallet',
     );
+
+    // 4. Extract Currency & Amount
+    String currency = defaultCurrency;
+    double? amount;
+    String rawCurrencySymbol = '';
+
+    final labeledMatch = _labeledAmountRegex.firstMatch(fullText);
+    if (labeledMatch != null) {
+      rawCurrencySymbol = (labeledMatch.group(1) ?? '').trim().toUpperCase();
+      final rawNumber = (labeledMatch.group(2) ?? '').replaceAll(',', '');
+      amount = double.tryParse(rawNumber);
+    }
+
+    if (amount == null || amount <= 0) {
+      final symbolMatch = _amountWithSymbolRegex.firstMatch(fullText);
+      if (symbolMatch != null) {
+        rawCurrencySymbol = (symbolMatch.group(1) ?? '').trim().toUpperCase();
+        final rawNumber = (symbolMatch.group(2) ?? '').replaceAll(',', '');
+        amount = double.tryParse(rawNumber);
+      }
+    }
+
+    if (amount == null || amount <= 0) return null;
+
+    if (rawCurrencySymbol.contains('USD') || rawCurrencySymbol.contains('\$')) {
+      currency = 'USD';
+    } else if (rawCurrencySymbol.contains('Q') ||
+        rawCurrencySymbol.contains('GTQ')) {
+      currency = 'GTQ';
+    } else if (rawCurrencySymbol.contains('¤')) {
+      currency = _resolveGenericCurrencySymbol(
+        fullText: fullText,
+        merchant: merchant,
+        defaultCurrency: defaultCurrency,
+      );
+    } else if (_looksLikeUsdPurchase(fullText, merchant)) {
+      currency = 'USD';
+    }
 
     // 5. Infer Category & Subcategory from Merchant + Text
     final (catId, catName, subcat) = _inferCategoryAndSubcategory(
@@ -92,8 +118,8 @@ class PaymentParser {
     return DetectedPaymentModel(
       id: id,
       source: source,
-      rawTitle: title,
-      rawBody: body,
+      rawTitle: cleanTitle,
+      rawBody: cleanBody,
       amount: amount,
       currency: currency,
       merchant: merchant,
@@ -106,21 +132,118 @@ class PaymentParser {
     );
   }
 
+  static String _deduplicateRepeatedText(String body) {
+    if (body.isEmpty) return body;
+    final lines = body
+        .split(RegExp(r'[\r\n]+'))
+        .map((l) => l.trim())
+        .where((l) => l.isNotEmpty)
+        .toList();
+    if (lines.isEmpty) return body.trim();
+
+    final uniqueLines = <String>[];
+    for (final line in lines) {
+      if (!uniqueLines.contains(line)) {
+        uniqueLines.add(line);
+      }
+    }
+    var cleaned = uniqueLines.join('\n');
+
+    // Also handle when the bank concatenates the exact same block twice on the same line
+    final half = cleaned.length ~/ 2;
+    if (cleaned.length > 40) {
+      final firstHalf = cleaned.substring(0, half).trim();
+      final secondHalf = cleaned.substring(half).trim();
+      if (firstHalf == secondHalf) {
+        cleaned = firstHalf;
+      }
+    }
+    return cleaned;
+  }
+
+  static String _resolveGenericCurrencySymbol({
+    required String fullText,
+    required String merchant,
+    required String defaultCurrency,
+  }) {
+    if (_looksLikeUsdPurchase(fullText, merchant)) {
+      return 'USD';
+    }
+    return defaultCurrency;
+  }
+
+  static bool _looksLikeUsdPurchase(String fullText, String merchant) {
+    final combined = '$merchant $fullText'.toUpperCase();
+    // Visa/Mastercard ISO 8583 Locality ending in US country code (e.g. "BELLEVUE US", "MIAMI US")
+    if (RegExp(r'\bUS\s*$').hasMatch(merchant.toUpperCase()) ||
+        RegExp(r'\bUS\s*$').hasMatch(fullText.toUpperCase())) {
+      return true;
+    }
+    const usdIndicators = [
+      'STEAMGAMES',
+      'STEAM PURCHASE',
+      'AMAZON.COM',
+      'AMZN.COM',
+      'APPLE.COM/BILL',
+      'PAYPAL',
+      'PLAYSTATION',
+      'XBOX',
+      'MICROSOFT*',
+      'EPIC GAMES',
+      'RIOT GAMES',
+      'BLIZZARD',
+      'OPENAI',
+      'ANTHROPIC',
+      'CURSOR',
+      'GITHUB',
+      'BELLEVUE US',
+      'MIAMI US',
+      'CA US',
+      'NY US',
+      'TX US',
+      'FL US',
+    ];
+    for (final item in usdIndicators) {
+      if (combined.contains(item)) return true;
+    }
+    return false;
+  }
+
   static String _extractMerchant({
     required String source,
     required String title,
     required String body,
   }) {
+    // 1. Check explicit "Localidad:", "Comercio:", "Establecimiento:" in body (e.g. Banco GTC)
+    final labeledMatch = _labeledMerchantRegex.firstMatch(body);
+    if (labeledMatch != null) {
+      var extracted = (labeledMatch.group(1) ?? '').trim();
+      // Remove any repeated trailing "BANCO GTC:" if present on the same line
+      final bankIdx = extracted.toUpperCase().indexOf('BANCO ');
+      if (bankIdx > 0) {
+        extracted = extracted.substring(0, bankIdx).trim();
+      }
+      // Clean multiple spaces
+      extracted = extracted.replaceAll(RegExp(r'\s{2,}'), ' ').trim();
+      if (extracted.length >= 2) {
+        return extracted;
+      }
+    }
+
+    // 2. For Google Wallet, the notification title is usually the merchant name directly
     final cleanTitle = title.trim();
     if (source == 'google_wallet' &&
         cleanTitle.isNotEmpty &&
         !cleanTitle.toLowerCase().contains('google wallet') &&
         !cleanTitle.toLowerCase().contains('billetera') &&
         !cleanTitle.toLowerCase().contains('g pay') &&
-        !cleanTitle.toLowerCase().contains('pago realizado')) {
+        !cleanTitle.toLowerCase().contains('google pay') &&
+        !cleanTitle.toLowerCase().contains('pago realizado') &&
+        !cleanTitle.toLowerCase().contains('compra aprobada')) {
       return cleanTitle;
     }
 
+    // 3. Check "en <MERCHANT>" pattern in body
     final bodyMatch = _merchantInBodyRegex.firstMatch(body);
     if (bodyMatch != null) {
       final extracted = bodyMatch.group(1)?.trim() ?? '';
@@ -159,8 +282,11 @@ class PaymentParser {
       }
     }
 
-    // 3. For Google Wallet, prefer default credit card or first credit card if available
-    if (isWallet) {
+    // 3. If text mentions "tarjeta credito" or is Google Wallet, prefer default credit card or first credit card
+    if (isWallet ||
+        lowerText.contains('tarjeta credito') ||
+        lowerText.contains('tarjeta crédito') ||
+        lowerText.contains('t.c.')) {
       for (final acc in accounts) {
         if (acc.isDefault && acc.type == AccountType.credit) return acc;
       }
@@ -187,13 +313,32 @@ class PaymentParser {
         if (c.id == catId) {
           final sub = c.subcategories.firstWhere(
             (s) => s.toLowerCase() == preferredSub.toLowerCase(),
-            orElse: () =>
-                c.subcategories.isNotEmpty ? c.subcategories.first : preferredSub,
+            orElse: () => c.subcategories.isNotEmpty
+                ? c.subcategories.first
+                : preferredSub,
           );
           return (c.id, c.name, sub);
         }
       }
       return null;
+    }
+
+    // Videojuegos (Steam, PlayStation, Xbox, Nintendo, etc.)
+    if (_containsAny(lower, const [
+      'steamgames',
+      'steam ',
+      'steampowered',
+      'playstation',
+      'xbox',
+      'nintendo',
+      'epic games',
+      'riot games',
+      'blizzard',
+      'roblox',
+      'videojuego',
+    ])) {
+      final r = resolve('cat_entretenimiento', 'Videojuegos');
+      if (r != null) return r;
     }
 
     // Gasolina

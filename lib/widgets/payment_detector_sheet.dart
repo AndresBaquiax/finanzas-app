@@ -721,12 +721,12 @@ class _PaymentDetectorPageState extends State<PaymentDetectorPage>
     final acc = widget.store.defaultAccount;
     final last4 = (acc != null && acc.cardLast4Digits.isNotEmpty)
         ? acc.cardLast4Digits
-        : '4521';
+        : '2171';
     final res = await widget.store.processRawPaymentMessage(
       source: 'bank_sms',
-      title: 'Banco',
+      title: 'Banco GTC',
       body:
-          'Se realizo un consumo por Q.200.00 en GASOLINERA SHELL con su tarjeta *$last4',
+          'BANCO GTC: Consumo tarjeta credito con la cuenta $last4 No. autorizacion: 00004971 Monto: ¤. 3.59 Localidad: STEAMGAMES.COM 4259522 BELLEVUE US',
     );
     if (!context.mounted) return;
     _showResultSnack(context, res);

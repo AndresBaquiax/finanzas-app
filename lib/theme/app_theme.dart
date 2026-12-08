@@ -49,16 +49,30 @@ class AppTheme {
   static const Color bgDark = Color(0xFF090D16);
 
   static const List<int> accountSolidColors = [
-    0xFF1E293B,
-    0xFF1D4ED8,
-    0xFF0F766E,
-    0xFF15803D,
-    0xFF6D28D9,
-    0xFFB91C1C,
-    0xFFC2410C,
-    0xFF0369A1,
-    0xFF4338CA,
-    0xFF374151,
+    0xFF1E293B, // Midnight Slate
+    0xFF1D4ED8, // Royal Blue
+    0xFF0369A1, // Ocean Blue
+    0xFF0284C7, // Sky Blue
+    0xFF0891B2, // Cyan
+    0xFF0F766E, // Deep Teal
+    0xFF059669, // Emerald
+    0xFF15803D, // Forest Green
+    0xFF4D7C0F, // Olive Green
+    0xFFB45309, // Amber Gold
+    0xFFD97706, // Warm Ochre
+    0xFFEA580C, // Vibrant Orange
+    0xFFC2410C, // Terracotta
+    0xFFDC2626, // Crimson Red
+    0xFFB91C1C, // Deep Red
+    0xFF9F1239, // Burgundy
+    0xFFE11D48, // Rose Red
+    0xFFDB2777, // Hot Pink
+    0xFFC026D3, // Fuchsia
+    0xFF9333EA, // Purple
+    0xFF6D28D9, // Deep Violet
+    0xFF4338CA, // Indigo
+    0xFF57534E, // Warm Stone
+    0xFF374151, // Charcoal
   ];
 
   static const List<String> accountEmojis = [
@@ -76,6 +90,28 @@ class AppTheme {
     '🚗',
     '✈️',
     '🎓',
+    '💼',
+    '🛍️',
+    '🍔',
+    '⛽',
+    '🏥',
+    '🎮',
+    '📱',
+    '💻',
+    '🧾',
+    '🎁',
+    '🔒',
+    '⭐',
+    '🔥',
+    '⚡',
+    '👑',
+    '🌍',
+    '🏖️',
+    '🐾',
+    '🏋️',
+    '☕',
+    '🛒',
+    '🚀',
   ];
 
   static ThemeData lightTheme() {
