@@ -61,9 +61,14 @@ class _DashboardScreenState extends State<DashboardScreen> {
     );
 
     final filteredTx = store.transactions.where((tx) {
-      if (effectiveTxRange != null &&
-          !store.isDateInRange(tx.date, effectiveTxRange)) {
-        return false;
+      if (effectiveTxRange != null) {
+        if (tx.isInstallment) {
+          if (store.installmentIndicesInRange(tx, effectiveTxRange).isEmpty) {
+            return false;
+          }
+        } else if (!store.isDateInRange(tx.date, effectiveTxRange)) {
+          return false;
+        }
       }
       if (_filterAccountId != null &&
           tx.accountId != _filterAccountId &&
@@ -799,8 +804,11 @@ class _DashboardScreenState extends State<DashboardScreen> {
                               (r) => r.displayLabel,
                             ),
                             '${selectedAcc.defaultCashbackPercent.toStringAsFixed(selectedAcc.defaultCashbackPercent % 1 == 0 ? 0 : 1)}% en todo lo demás',
-                            if (selectedAcc.accumulatedCashback > 0)
-                              'Cashback acumulado: ${CurrencyFormatter.format(selectedAcc.accumulatedCashback, currency: currency)}',
+                            if (selectedAcc.accumulatedCashback > 0.005)
+                              selectedAcc.isDualCurrency &&
+                                      selectedAcc.accumulatedCashbackUsd > 0.005
+                                  ? 'Cashback acumulado: ${[if (selectedAcc.cashbackGtq > 0.005) CurrencyFormatter.format(selectedAcc.cashbackGtq, currency: currency), CurrencyFormatter.format(selectedAcc.accumulatedCashbackUsd, currency: 'USD')].join(' + ')}'
+                                  : 'Cashback acumulado: ${CurrencyFormatter.format(selectedAcc.cashbackGtq, currency: currency)}',
                           ].join(' • '),
                           style: TextStyle(
                             fontSize: 10.5,
@@ -835,40 +843,6 @@ class _DashboardScreenState extends State<DashboardScreen> {
                           icon: const Icon(Icons.credit_score_rounded, size: 14),
                           label: const Text('Pagar tarjeta'),
                         ),
-                        if (selectedAcc.hasCashback &&
-                            selectedAcc.accumulatedCashback > 0.005)
-                          FilledButton.icon(
-                            style: FilledButton.styleFrom(
-                              backgroundColor: AppTheme.incomeSolid,
-                              foregroundColor: Colors.white,
-                              visualDensity: VisualDensity.compact,
-                              padding: const EdgeInsets.symmetric(
-                                horizontal: 10,
-                                vertical: 4,
-                              ),
-                              textStyle: const TextStyle(
-                                fontSize: 11.5,
-                                fontWeight: FontWeight.w700,
-                              ),
-                            ),
-                            onPressed: () async {
-                              await widget.store.liquidateCardCashback(
-                                selectedAcc.id,
-                              );
-                              if (!context.mounted) return;
-                              ScaffoldMessenger.of(context).showSnackBar(
-                                const SnackBar(
-                                  content: Text(
-                                    'Cashback liquidado al corte correctamente.',
-                                  ),
-                                ),
-                              );
-                            },
-                            icon: const Icon(Icons.redeem_rounded, size: 14),
-                            label: Text(
-                              'Liquidar ${CurrencyFormatter.format(selectedAcc.accumulatedCashback, currency: currency)}',
-                            ),
-                          ),
                       ],
                     ),
                   ],
@@ -1026,6 +1000,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
                       context,
                       pageItems[i],
                       currency,
+                      effectiveRange,
                     ),
                   ),
                 ],
@@ -1185,10 +1160,21 @@ class _DashboardScreenState extends State<DashboardScreen> {
     BuildContext context,
     TransactionModel tx,
     String currency,
+    DateTimeRange? effectiveRange,
   ) {
     final store = widget.store;
     final acc = store.getAccountById(tx.accountId);
     final cat = store.getCategoryById(tx.categoryId);
+
+    final activeCuotas = (effectiveRange != null && tx.isInstallment)
+        ? store.installmentIndicesInRange(tx, effectiveRange)
+        : const <int>[];
+    final isScopedInstallment = activeCuotas.isNotEmpty;
+    final cuotaFactor = isScopedInstallment
+        ? (activeCuotas.length / tx.installmentsTotal)
+        : 1.0;
+    final displayPrimaryAmount = tx.amount * cuotaFactor;
+    final displayOriginalAmount = tx.originalAmount * cuotaFactor;
 
     final isIncome = tx.type == TransactionType.income;
     final isTransfer = tx.type == TransactionType.transfer;
@@ -1265,7 +1251,9 @@ class _DashboardScreenState extends State<DashboardScreen> {
                   ),
                 if (tx.originalCurrency == 'USD')
                   Text(
-                    'Equiv. crédito: ${CurrencyFormatter.format(tx.amount, currency: currency)} (TC Q${tx.exchangeRateUsed.toStringAsFixed(2)})',
+                    isScopedInstallment
+                        ? 'Equiv. cuota: ${CurrencyFormatter.format(displayPrimaryAmount, currency: currency)} (TC Q${tx.exchangeRateUsed.toStringAsFixed(2)})'
+                        : 'Equiv. crédito: ${CurrencyFormatter.format(tx.amount, currency: currency)} (TC Q${tx.exchangeRateUsed.toStringAsFixed(2)})',
                     style: TextStyle(
                       fontSize: 10.5,
                       fontWeight: FontWeight.w600,
@@ -1274,7 +1262,9 @@ class _DashboardScreenState extends State<DashboardScreen> {
                   ),
                 if (tx.isInstallment)
                   Text(
-                    '${tx.installmentsTotal} cuotas (${CurrencyFormatter.format(tx.amount / tx.installmentsTotal, currency: currency)}/mes)',
+                    isScopedInstallment
+                        ? '${activeCuotas.length == 1 ? 'Cuota ${activeCuotas.first}' : 'Cuotas ${activeCuotas.first}-${activeCuotas.last}'}/${tx.installmentsTotal} • Total: ${tx.originalCurrency == 'USD' ? CurrencyFormatter.format(tx.originalAmount, currency: 'USD') : CurrencyFormatter.format(tx.amount, currency: currency)}'
+                        : '${tx.installmentsTotal} cuotas (${CurrencyFormatter.format(tx.amount / tx.installmentsTotal, currency: currency)}/mes)',
                     style: TextStyle(
                       fontSize: 10.5,
                       fontWeight: FontWeight.w600,
@@ -1299,8 +1289,8 @@ class _DashboardScreenState extends State<DashboardScreen> {
             children: [
               Text(
                 tx.originalCurrency == 'USD'
-                    ? '$sign${CurrencyFormatter.format(tx.originalAmount, currency: 'USD')}'
-                    : '$sign${CurrencyFormatter.format(tx.amount, currency: currency)}',
+                    ? '$sign${CurrencyFormatter.format(displayOriginalAmount, currency: 'USD')}'
+                    : '$sign${CurrencyFormatter.format(displayPrimaryAmount, currency: currency)}',
                 style: TextStyle(
                   fontWeight: FontWeight.w700,
                   fontSize: 13.5,

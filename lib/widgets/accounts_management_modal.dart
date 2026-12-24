@@ -1137,7 +1137,7 @@ class _AccountFormPageState extends State<_AccountFormPage> {
                           ),
                         ),
                         subtitle: const Text(
-                          'Acumula cashback en cada compra sin descontarlo del cobro, para liquidarlo al corte',
+                          'Acumula cashback en cada compra y lo descuenta automáticamente del saldo a pagar',
                           style: TextStyle(fontSize: 11.5),
                         ),
                         value: _hasCashback,

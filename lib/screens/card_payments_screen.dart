@@ -94,10 +94,10 @@ class _CardPaymentsScreenState extends State<CardPaymentsScreen> {
   }
 
   void _applyPresetAmount(AccountModel card) {
-    final cutoff = widget.store.getCardCutoffBalances(card);
+    final payable = widget.store.getCardPayableBalances(card);
     final isUsd = card.isDualCurrency && _payCurrency == 'USD';
-    final cutoffBal = isUsd ? cutoff.usd : cutoff.gtq;
-    final todayBal = isUsd ? card.currentBalanceUsd : card.balanceGtq;
+    final cutoffBal = isUsd ? payable.cutoffUsd : payable.cutoffGtq;
+    final todayBal = isUsd ? payable.todayUsd : payable.todayGtq;
 
     if (_paymentOption == 'cutoff') {
       final val = cutoffBal > 0 ? cutoffBal : todayBal;
@@ -240,7 +240,7 @@ class _CardPaymentsScreenState extends State<CardPaymentsScreen> {
     AccountModel card,
     String primaryCurrency,
   ) {
-    final cutoff = widget.store.getCardCutoffBalances(card);
+    final payable = widget.store.getCardPayableBalances(card);
     final lastCutoffDate = widget.store.getLastCutoffDate(card);
     final isDual = card.isDualCurrency;
 
@@ -319,11 +319,11 @@ class _CardPaymentsScreenState extends State<CardPaymentsScreen> {
                       context,
                       title: 'Quetzales (Q)',
                       cutoffVal: CurrencyFormatter.format(
-                        cutoff.gtq,
+                        payable.cutoffGtq,
                         currency: 'GTQ',
                       ),
                       todayVal: CurrencyFormatter.format(
-                        card.balanceGtq,
+                        payable.todayGtq,
                         currency: 'GTQ',
                       ),
                     ),
@@ -334,11 +334,11 @@ class _CardPaymentsScreenState extends State<CardPaymentsScreen> {
                       context,
                       title: 'Dólares (\$)',
                       cutoffVal: CurrencyFormatter.format(
-                        cutoff.usd,
+                        payable.cutoffUsd,
                         currency: 'USD',
                       ),
                       todayVal: CurrencyFormatter.format(
-                        card.currentBalanceUsd,
+                        payable.todayUsd,
                         currency: 'USD',
                       ),
                     ),
@@ -353,7 +353,7 @@ class _CardPaymentsScreenState extends State<CardPaymentsScreen> {
                       context,
                       'Saldo al corte',
                       CurrencyFormatter.format(
-                        cutoff.gtq,
+                        payable.cutoffGtq,
                         currency: primaryCurrency,
                       ),
                       context.palette.warning,
@@ -364,7 +364,7 @@ class _CardPaymentsScreenState extends State<CardPaymentsScreen> {
                       context,
                       'Saldo al día',
                       CurrencyFormatter.format(
-                        card.balanceGtq,
+                        payable.todayGtq,
                         currency: primaryCurrency,
                       ),
                       context.palette.expense,
@@ -467,7 +467,18 @@ class _CardPaymentsScreenState extends State<CardPaymentsScreen> {
     AccountModel card,
     String primaryCurrency,
   ) {
-    final hasCashbackToSettle = card.accumulatedCashback > 0.005;
+    final cbGtq = card.cashbackGtq;
+    final cbUsd = card.isDualCurrency ? card.accumulatedCashbackUsd : 0.0;
+    final hasAnyCb = cbGtq > 0.005 || cbUsd > 0.005;
+    final String cbText;
+    if (card.isDualCurrency && cbUsd > 0.005) {
+      cbText = cbGtq > 0.005
+          ? '${CurrencyFormatter.format(cbGtq, currency: primaryCurrency)} + ${CurrencyFormatter.format(cbUsd, currency: 'USD')}'
+          : CurrencyFormatter.format(cbUsd, currency: 'USD');
+    } else {
+      cbText = CurrencyFormatter.format(cbGtq, currency: primaryCurrency);
+    }
+
     return Card(
       child: Padding(
         padding: const EdgeInsets.all(12),
@@ -499,48 +510,25 @@ class _CardPaymentsScreenState extends State<CardPaymentsScreen> {
                     ),
                   ),
                   Text(
-                    CurrencyFormatter.format(
-                      card.accumulatedCashback,
-                      currency: primaryCurrency,
-                    ),
+                    cbText,
                     style: TextStyle(
                       fontSize: 15,
                       fontWeight: FontWeight.w800,
                       color: context.palette.income,
                     ),
                   ),
+                  Text(
+                    hasAnyCb
+                        ? 'Se descuenta automáticamente del saldo a pagar'
+                        : 'Sin cashback pendiente por descontar',
+                    style: TextStyle(
+                      fontSize: 10.5,
+                      color: context.palette.textMuted,
+                    ),
+                  ),
                 ],
               ),
             ),
-            if (hasCashbackToSettle)
-              FilledButton.icon(
-                style: FilledButton.styleFrom(
-                  backgroundColor: AppTheme.incomeSolid,
-                  foregroundColor: Colors.white,
-                  visualDensity: VisualDensity.compact,
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 10,
-                    vertical: 8,
-                  ),
-                ),
-                onPressed: () async {
-                  await widget.store.liquidateCardCashback(card.id);
-                  if (!context.mounted) return;
-                  _applyPresetAmount(
-                    widget.store.getAccountById(card.id) ?? card,
-                  );
-                  ScaffoldMessenger.of(context).showSnackBar(
-                    const SnackBar(
-                      content: Text('Cashback liquidado y aplicado al saldo.'),
-                    ),
-                  );
-                },
-                icon: const Icon(Icons.check_circle_outline, size: 15),
-                label: const Text(
-                  'Liquidar todo',
-                  style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w700),
-                ),
-              ),
           ],
         ),
       ),
@@ -554,10 +542,16 @@ class _CardPaymentsScreenState extends State<CardPaymentsScreen> {
     String primaryCurrency,
     double rate,
   ) {
-    final cutoff = widget.store.getCardCutoffBalances(card);
+    final payable = widget.store.getCardPayableBalances(card);
     final isUsdPay = card.isDualCurrency && _payCurrency == 'USD';
-    final cutoffAmount = isUsdPay ? cutoff.usd : cutoff.gtq;
-    final todayAmount = isUsdPay ? card.currentBalanceUsd : card.balanceGtq;
+    final cutoffAmount = isUsdPay ? payable.cutoffUsd : payable.cutoffGtq;
+    final todayAmount = isUsdPay ? payable.todayUsd : payable.todayGtq;
+    final rawCutoffAmount = isUsdPay
+        ? payable.rawCutoffUsd
+        : payable.rawCutoffGtq;
+    final currencyCashback = isUsdPay
+        ? card.accumulatedCashbackUsd
+        : card.cashbackGtq;
     final payCurrencyLabel = isUsdPay ? 'USD' : primaryCurrency;
 
     return Card(
@@ -688,6 +682,19 @@ class _CardPaymentsScreenState extends State<CardPaymentsScreen> {
                 }
               },
             ),
+            if (currencyCashback > 0.005 &&
+                (rawCutoffAmount > 0.005 || todayAmount > 0.005))
+              Padding(
+                padding: const EdgeInsets.only(top: 6),
+                child: Text(
+                  'Cashback ${CurrencyFormatter.format(currencyCashback, currency: payCurrencyLabel)} ya descontado del saldo a pagar.',
+                  style: TextStyle(
+                    fontSize: 11,
+                    fontWeight: FontWeight.w600,
+                    color: context.palette.income,
+                  ),
+                ),
+              ),
             if (isUsdPay)
               ValueListenableBuilder<TextEditingValue>(
                 valueListenable: _amountCtrl,
@@ -793,7 +800,20 @@ class _CardPaymentsScreenState extends State<CardPaymentsScreen> {
 
   Future<void> _submitPayment(AccountModel card) async {
     final amount = double.tryParse(_amountCtrl.text.trim()) ?? 0.0;
-    if (amount <= 0 || _selectedDebitAccountId == null) {
+    final payable = widget.store.getCardPayableBalances(card);
+    final isUsdPay = card.isDualCurrency && _payCurrency == 'USD';
+    final rawCutoff = isUsdPay ? payable.rawCutoffUsd : payable.rawCutoffGtq;
+    final currencyCb = isUsdPay
+        ? card.accumulatedCashbackUsd
+        : card.cashbackGtq;
+    final cashbackCoversCutoff =
+        _paymentOption == 'cutoff' &&
+        amount <= 0 &&
+        rawCutoff > 0.005 &&
+        currencyCb > 0.005;
+
+    if ((amount <= 0 && !cashbackCoversCutoff) ||
+        _selectedDebitAccountId == null) {
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(
           content: Text('Ingresa un monto mayor a 0 y selecciona una cuenta.'),
@@ -825,7 +845,9 @@ class _CardPaymentsScreenState extends State<CardPaymentsScreen> {
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
           content: Text(
-            'Pago de ${CurrencyFormatter.format(amount, currency: _payCurrency)} aplicado a ${card.name}.',
+            cashbackCoversCutoff
+                ? 'Corte cubierto automáticamente con cashback en ${card.name}.'
+                : 'Pago de ${CurrencyFormatter.format(amount, currency: _payCurrency)} aplicado a ${card.name} (con descuento de cashback).',
           ),
         ),
       );

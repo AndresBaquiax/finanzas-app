@@ -190,9 +190,15 @@ class _AddTransactionPageState extends State<_AddTransactionPage> {
         }
 
         final selectedAccount = widget.store.getAccountById(_selectedAccountId);
+        final targetAccount = _type == TransactionType.transfer
+            ? widget.store.getAccountById(_targetAccountId)
+            : null;
         final isCreditCard = selectedAccount?.type == AccountType.credit;
         final supportsDualCurrency =
             (isCreditCard && (selectedAccount?.isDualCurrency ?? false)) ||
+            (_type == TransactionType.transfer &&
+                (targetAccount?.type == AccountType.credit &&
+                    (targetAccount?.isDualCurrency ?? false))) ||
             (_isEditing && _selectedCurrency == 'USD');
 
         if (!supportsDualCurrency &&

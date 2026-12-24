@@ -513,7 +513,8 @@ void main() {
     await store.liquidateCardCashback(cardId);
     card = store.getAccountById(cardId)!;
     expect(card.accumulatedCashback, closeTo(0.0, 0.01));
-    expect(card.balanceGtq, closeTo(976.90, 0.01));
+    expect(card.balanceGtq, closeTo(980.0, 0.01));
+    expect(card.currentBalanceUsd, closeTo(19.60, 0.01));
 
     // 3 & 4. Paying card: credit-to-credit rejected, savings & debit accepted, GTQ and USD separate
     final creditRejected = await store.payCreditCardFromAccount(
@@ -532,19 +533,19 @@ void main() {
     );
     expect(paidFromSavings, isTrue);
     expect(store.getAccountById(savingsId)!.currentBalance, closeTo(4900.0, 0.01));
-    expect(store.getAccountById(cardId)!.balanceGtq, closeTo(876.90, 0.01));
+    expect(store.getAccountById(cardId)!.balanceGtq, closeTo(880.0, 0.01));
 
     final paidUsd = await store.payCreditCardFromAccount(
       creditAccountId: cardId,
       sourceAccountId: debitId,
-      amountInPayCurrency: 20.0,
+      amountInPayCurrency: 19.60,
       payCurrency: 'USD',
     );
     expect(paidUsd, isTrue);
     card = store.getAccountById(cardId)!;
     expect(card.currentBalanceUsd, closeTo(0.0, 0.01));
-    expect(card.balanceGtq, closeTo(876.90, 0.01));
-    expect(store.getAccountById(debitId)!.currentBalance, closeTo(10750.0 - 155.0, 0.01));
+    expect(card.balanceGtq, closeTo(880.0, 0.01));
+    expect(store.getAccountById(debitId)!.currentBalance, closeTo(10750.0 - 19.60 * 7.75, 0.01));
 
     // 7. Edit an expense transaction + USD exchange rate live update
     await store.addTransaction(
@@ -572,12 +573,12 @@ void main() {
     );
     card = store.getAccountById(cardId)!;
     expect(card.currentBalanceUsd, closeTo(20.0, 0.01));
-    expect(card.currentBalance, closeTo(876.90 + 20.0 * 7.75, 0.01));
+    expect(card.currentBalance, closeTo(880.0 + 20.0 * 7.75, 0.01));
 
     // Change exchange rate to 8.00 and verify USD tx + card balance update automatically
     await store.updateSettings(store.settings.copyWith(usdToGtqRate: 8.0));
     card = store.getAccountById(cardId)!;
-    expect(card.currentBalance, closeTo(876.90 + 20.0 * 8.0, 0.01));
+    expect(card.currentBalance, closeTo(880.0 + 20.0 * 8.0, 0.01));
     final updatedUsdTx = store.transactions.firstWhere((t) => t.id == usdExpenseTx.id);
     expect(updatedUsdTx.amount, closeTo(160.0, 0.01));
     expect(updatedUsdTx.exchangeRateUsed, closeTo(8.0, 0.01));
@@ -639,5 +640,649 @@ void main() {
       DateTime(cardCutoffRange.end.year, cardCutoffRange.end.month, cardCutoffRange.end.day),
       DateTime(2026, 12, 8),
     );
+  });
+
+  test('Credit card installments only bill monthly cuota at cutoff, expenses, and budgets', () async {
+    SharedPreferences.setMockInitialValues({});
+    final store = FinanceStore();
+    await store.init();
+
+    await store.saveAccount(
+      name: 'Débito',
+      description: '',
+      type: AccountType.debit,
+      initialBalance: 10000.0,
+      colorValue: 0xFF1D4ED8,
+      emoji: '🏦',
+      isDefault: false,
+    );
+    await store.saveAccount(
+      name: 'Visa Cuotas',
+      description: '',
+      type: AccountType.credit,
+      initialBalance: 0.0,
+      colorValue: 0xFF1E293B,
+      emoji: '💳',
+      isDefault: true,
+      creditLimit: 15000.0,
+      cutoffDay: 15,
+      isDualCurrency: true,
+    );
+
+    final debitId = store.accounts[0].id;
+    final cardId = store.accounts[1].id;
+
+    // 1. Register Q1,200 in 12 cuotas (Q100/mes) on Dec 5, 2026 (before Dec 15 cutoff and before Dec 9 payment)
+    await store.addTransaction(
+      accountId: cardId,
+      type: TransactionType.expense,
+      originalAmount: 1200.0,
+      originalCurrency: 'GTQ',
+      categoryId: 'cat_compras',
+      categoryName: 'Compras',
+      subcategory: 'Electrónica',
+      note: 'Compra 12 cuotas',
+      date: DateTime(2026, 12, 5, 10, 0),
+      installmentsTotal: 12,
+    );
+
+    // Also register $120 USD in 12 cuotas ($10/mes) on Dec 5, 2026
+    await store.addTransaction(
+      accountId: cardId,
+      type: TransactionType.expense,
+      originalAmount: 120.0,
+      originalCurrency: 'USD',
+      categoryId: 'cat_compras',
+      categoryName: 'Compras',
+      subcategory: 'Electrónica',
+      note: 'Compra USD 12 cuotas',
+      date: DateTime(2026, 12, 5, 10, 5),
+      installmentsTotal: 12,
+    );
+
+    var card = store.getAccountById(cardId)!;
+    expect(card.balanceGtq, closeTo(1200.0, 0.01));
+    expect(card.currentBalanceUsd, closeTo(120.0, 0.01));
+
+    // Before Dec 15 cutoff (Dec 12): nothing billed yet at cutoff or today (all 12 cuotas are future)
+    final beforeCutoff = store.getCardCutoffBalances(
+      card,
+      now: DateTime(2026, 12, 12),
+    );
+    expect(beforeCutoff.gtq, closeTo(0.0, 0.01));
+    expect(beforeCutoff.usd, closeTo(0.0, 0.01));
+    final beforeCutoffPayable = store.getCardPayableBalances(
+      card,
+      now: DateTime(2026, 12, 12),
+    );
+    expect(beforeCutoffPayable.todayGtq, closeTo(0.0, 0.01));
+    expect(beforeCutoffPayable.todayUsd, closeTo(0.0, 0.01));
+
+    // At/after Dec 15 cutoff (Dec 16): only 1st cuota (Q100 and $10), NOT full Q1,200 / $120
+    final firstCutoff = store.getCardCutoffBalances(
+      card,
+      now: DateTime(2026, 12, 16),
+    );
+    expect(firstCutoff.gtq, closeTo(100.0, 0.01));
+    expect(firstCutoff.usd, closeTo(10.0, 0.01));
+    final firstCutoffPayable = store.getCardPayableBalances(
+      card,
+      now: DateTime(2026, 12, 16),
+    );
+    expect(firstCutoffPayable.todayGtq, closeTo(100.0, 0.01));
+    expect(firstCutoffPayable.todayUsd, closeTo(10.0, 0.01));
+
+    // Period expenses and budgets also count only the monthly cuota per cycle
+    await store.saveBudgetLimit(
+      name: 'Límite Tarjeta',
+      monthlyLimit: 500.0,
+      accountId: cardId,
+      colorValue: 0xFF1D4ED8,
+      emoji: '💳',
+    );
+    final budget = store.budgets.first;
+
+    final cycle1 = store.computeCutoffCycleRange(
+      15,
+      reference: DateTime(2026, 12, 10),
+    ); // Nov 15 - Dec 14
+    final cycle2 = store.computeCutoffCycleRange(
+      15,
+      reference: DateTime(2026, 12, 20),
+    ); // Dec 15 - Jan 14
+    final cycle13 = store.computeCutoffCycleRange(
+      15,
+      reference: DateTime(2027, 12, 10),
+    ); // Nov 15 - Dec 14 2027 (after 12 cuotas)
+
+    final expectedMonthlyPrimary = 100.0 + 10.0 * store.settings.usdToGtqRate;
+    expect(
+      store.totalExpenses(accountId: cardId, range: cycle1),
+      closeTo(expectedMonthlyPrimary, 0.01),
+    );
+    expect(
+      store.totalExpenses(accountId: cardId, range: cycle2),
+      closeTo(expectedMonthlyPrimary, 0.01),
+    );
+    expect(
+      store.totalExpenses(accountId: cardId, range: cycle13),
+      closeTo(0.0, 0.01),
+    );
+    expect(
+      store.totalExpenses(accountId: cardId),
+      closeTo(expectedMonthlyPrimary * 12, 0.01),
+    );
+    expect(
+      store.calculateBudgetSpent(budget, range: cycle1),
+      closeTo(expectedMonthlyPrimary, 0.01),
+    );
+    expect(
+      store.calculateBudgetSpent(budget, range: cycle2),
+      closeTo(expectedMonthlyPrimary, 0.01),
+    );
+
+    // 2. Pay Q100 GTQ and $10 USD (simulated on Dec 20)
+    await store.payCreditCardFromAccount(
+      creditAccountId: cardId,
+      sourceAccountId: debitId,
+      amountInPayCurrency: 100.0,
+      payCurrency: 'GTQ',
+    );
+    await store.payCreditCardFromAccount(
+      creditAccountId: cardId,
+      sourceAccountId: debitId,
+      amountInPayCurrency: 10.0,
+      payCurrency: 'USD',
+    );
+
+    card = store.getAccountById(cardId)!;
+    expect(card.balanceGtq, closeTo(1100.0, 0.01));
+    expect(card.currentBalanceUsd, closeTo(110.0, 0.01));
+    expect(card.isPaidThisCycle, isTrue);
+
+    // After paying Dec cutoff, Dec cutoff remaining should be 0 (tested at Dec 20)
+    // Note: payCreditCardFromAccount uses DateTime.now(), which is Dec 2026 in this environment;
+    // verify cutoff balance on Jan 16 (2nd cutoff) bills cuota 2 (Q100 and $10).
+    final secondCutoff = store.getCardCutoffBalances(
+      card,
+      now: DateTime(2027, 1, 16),
+    );
+    expect(secondCutoff.gtq, closeTo(100.0, 0.01));
+    expect(secondCutoff.usd, closeTo(10.0, 0.01));
+
+    // 3. Test paying off entire card ("Saldo al día") followed by a regular purchase
+    await store.payCreditCardFromAccount(
+      creditAccountId: cardId,
+      sourceAccountId: debitId,
+      amountInPayCurrency: 1100.0,
+      payCurrency: 'GTQ',
+    );
+    await store.addTransaction(
+      accountId: cardId,
+      type: TransactionType.expense,
+      originalAmount: 250.0,
+      originalCurrency: 'GTQ',
+      categoryId: 'cat_alimentacion',
+      categoryName: 'Alimentación',
+      subcategory: 'Restaurantes',
+      note: 'Cena nueva',
+      date: DateTime(2027, 1, 10),
+    );
+    card = store.getAccountById(cardId)!;
+    final afterFullPayoffAndNewPurchase = store.getCardCutoffBalances(
+      card,
+      now: DateTime(2027, 1, 16),
+    );
+    expect(afterFullPayoffAndNewPurchase.gtq, closeTo(250.0, 0.01));
+  });
+
+  testWidgets('CardPaymentsScreen and DashboardScreen display cuota amount at cutoff', (WidgetTester tester) async {
+    SharedPreferences.setMockInitialValues({});
+    final store = FinanceStore();
+    await store.init();
+
+    await store.saveAccount(
+      name: 'Débito',
+      description: '',
+      type: AccountType.debit,
+      initialBalance: 5000.0,
+      colorValue: 0xFF1D4ED8,
+      emoji: '🏦',
+      isDefault: false,
+    );
+    await store.saveAccount(
+      name: 'Tarjeta Corte',
+      description: '',
+      type: AccountType.credit,
+      initialBalance: 0.0,
+      colorValue: 0xFF1E293B,
+      emoji: '💳',
+      isDefault: true,
+      creditLimit: 10000.0,
+      cutoffDay: 1,
+    );
+
+    final now = DateTime.now();
+    // Transaction on day 1 of current month (at/before cutoffDay 1 of current month,
+    // so lastCutoff is >= tx.date and 1 cuota is billed at cutoff).
+    await store.addTransaction(
+      accountId: store.accounts[1].id,
+      type: TransactionType.expense,
+      originalAmount: 1200.0,
+      originalCurrency: 'GTQ',
+      categoryId: 'cat_compras',
+      categoryName: 'Compras',
+      subcategory: 'Ropa',
+      note: 'Compra en cuotas',
+      date: DateTime(now.year, now.month, 1, 9, 0),
+      installmentsTotal: 12,
+    );
+
+    await tester.pumpWidget(FinanzasApp(store: store));
+    await tester.pumpAndSettle();
+
+    // Scroll to transaction list and verify Dashboard shows Cuota 1/12 and Q100.00 in scoped view
+    await tester.scrollUntilVisible(
+      find.textContaining('Cuota 1/12'),
+      300.0,
+      scrollable: find.byType(Scrollable).first,
+    );
+    await tester.pumpAndSettle();
+    expect(find.textContaining('Cuota 1/12'), findsOneWidget);
+    expect(find.textContaining('100.00'), findsWidgets);
+
+    // Scroll back up to tap Pagar tarjetas
+    await tester.scrollUntilVisible(
+      find.text('Pagar tarjetas'),
+      -300.0,
+      scrollable: find.byType(Scrollable).first,
+    );
+    await tester.pumpAndSettle();
+
+    // Open CardPaymentsScreen and verify both Saldo al corte and Saldo al día
+    // exclude the 11 unbilled future cuotas (showing Q100.00 instead of Q1,200.00).
+    await tester.tap(find.text('Pagar tarjetas'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('Pagar saldo al corte (Q100.00)'), findsOneWidget);
+    expect(find.textContaining('Pagar saldo al día (Q100.00)'), findsOneWidget);
+  });
+
+  test('USD loans, USD transfers, and deleted card payments preserve dual-currency and cycle state', () async {
+    SharedPreferences.setMockInitialValues({});
+    final store = FinanceStore();
+    await store.init();
+
+    await store.saveAccount(
+      name: 'Débito',
+      description: '',
+      type: AccountType.debit,
+      initialBalance: 10000.0,
+      colorValue: 0xFF1D4ED8,
+      emoji: '🏦',
+      isDefault: false,
+    );
+    final now = DateTime.now();
+    await store.saveAccount(
+      name: 'Visa Dúo',
+      description: '',
+      type: AccountType.credit,
+      initialBalance: 0.0,
+      colorValue: 0xFF1E293B,
+      emoji: '💳',
+      isDefault: true,
+      creditLimit: 15000.0,
+      cutoffDay: now.day,
+      isDualCurrency: true,
+    );
+
+    final debitId = store.accounts[0].id;
+    final cardId = store.accounts[1].id;
+
+    // 1. USD Loan on dual-currency card: should increase currentBalanceUsd ($100), NOT balanceGtq (Q0)
+    await store.saveLoan(
+      kind: LoanKind.lent,
+      personName: 'Ana',
+      principalAmount: 100.0,
+      currency: 'USD',
+      accountId: cardId,
+      affectAccountBalance: true,
+    );
+    var card = store.getAccountById(cardId)!;
+    expect(card.balanceGtq, closeTo(0.0, 0.01));
+    expect(card.currentBalanceUsd, closeTo(100.0, 0.01));
+
+    // Register $40 USD payment to dual-currency card -> currentBalanceUsd becomes $60, balanceGtq stays 0
+    await store.registerLoanPayment(
+      loanId: store.loans.first.id,
+      amount: 40.0,
+      accountId: cardId,
+    );
+    card = store.getAccountById(cardId)!;
+    expect(card.balanceGtq, closeTo(0.0, 0.01));
+    expect(card.currentBalanceUsd, closeTo(60.0, 0.01));
+
+    // Deleting the loan payment transaction should restore currentBalanceUsd to $100, balanceGtq stays 0
+    final lpayTx = store.transactions.firstWhere((t) => t.id.startsWith('tx_lpay'));
+    await store.deleteTransaction(lpayTx.id);
+    card = store.getAccountById(cardId)!;
+    expect(card.balanceGtq, closeTo(0.0, 0.01));
+    expect(card.currentBalanceUsd, closeTo(100.0, 0.01));
+
+    // 2. USD transfer from debit to dual-currency card and deletion
+    await store.addTransaction(
+      accountId: debitId,
+      targetAccountId: cardId,
+      type: TransactionType.transfer,
+      originalAmount: 20.0,
+      originalCurrency: 'USD',
+      categoryId: 'cat_transfer',
+      categoryName: 'Transferencia',
+      subcategory: 'Abono',
+      note: 'Transfer USD',
+      date: DateTime.now(),
+    );
+    card = store.getAccountById(cardId)!;
+    expect(card.balanceGtq, closeTo(0.0, 0.01));
+    expect(card.currentBalanceUsd, closeTo(80.0, 0.01));
+
+    final trfTx = store.transactions.firstWhere((t) => t.id.startsWith('tx_trf'));
+    await store.deleteTransaction(trfTx.id);
+    card = store.getAccountById(cardId)!;
+    expect(card.balanceGtq, closeTo(0.0, 0.01));
+    expect(card.currentBalanceUsd, closeTo(100.0, 0.01));
+
+    // 3. Pay cutoff in USD -> isPaidThisCycle becomes true; deleting payment resets isPaidThisCycle to false
+    await store.payCreditCardFromAccount(
+      creditAccountId: cardId,
+      sourceAccountId: debitId,
+      amountInPayCurrency: 100.0,
+      payCurrency: 'USD',
+      markCutoffPaid: true,
+    );
+    card = store.getAccountById(cardId)!;
+    expect(card.isPaidThisCycle, isTrue);
+    expect(card.currentBalanceUsd, closeTo(0.0, 0.01));
+
+    final payTx = store.transactions.firstWhere((t) => t.id.startsWith('tx_pay'));
+    await store.deleteTransaction(payTx.id);
+    card = store.getAccountById(cardId)!;
+    expect(card.currentBalanceUsd, closeTo(100.0, 0.01));
+    expect(card.isPaidThisCycle, isFalse);
+  });
+
+  testWidgets('RecurringPaymentsScreen does not count transfers as recurring expenses', (WidgetTester tester) async {
+    SharedPreferences.setMockInitialValues({});
+    final store = FinanceStore();
+    await store.init();
+
+    await store.saveAccount(
+      name: 'Débito',
+      description: '',
+      type: AccountType.debit,
+      initialBalance: 5000.0,
+      colorValue: 0xFF1D4ED8,
+      emoji: '🏦',
+      isDefault: true,
+    );
+    await store.saveAccount(
+      name: 'Ahorro',
+      description: '',
+      type: AccountType.savings,
+      initialBalance: 1000.0,
+      colorValue: 0xFF0F766E,
+      emoji: '🐷',
+      isDefault: false,
+    );
+
+    await store.saveRecurringPayment(
+      name: 'Internet',
+      amount: 300.0,
+      currency: 'GTQ',
+      accountId: store.accounts[0].id,
+      categoryId: 'cat_servicios',
+      categoryName: 'Servicios',
+      subcategory: 'Internet',
+      billingDay: 28,
+      autoDebit: false,
+    );
+    await store.saveRecurringPayment(
+      name: 'Ahorro Mensual',
+      amount: 500.0,
+      currency: 'GTQ',
+      accountId: store.accounts[0].id,
+      targetAccountId: store.accounts[1].id,
+      categoryId: 'cat_transfer',
+      categoryName: 'Transferencia',
+      subcategory: 'Automática',
+      billingDay: 28,
+      autoDebit: false,
+      isTransfer: true,
+    );
+
+    await tester.pumpWidget(FinanzasApp(store: store));
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.text('Recurrentes'));
+    await tester.pumpAndSettle();
+
+    // Total recurring expenses should be Q300.00 (Internet only), NOT Q800.00
+    expect(find.text('-Q300.00'), findsWidgets);
+    expect(find.text('-Q800.00'), findsNothing);
+  });
+
+  testWidgets('Automatic cashback deduction per currency in CardPaymentsScreen and payCreditCardFromAccount', (WidgetTester tester) async {
+    SharedPreferences.setMockInitialValues({});
+    final store = FinanceStore();
+    await store.init();
+
+    await store.saveAccount(
+      name: 'Débito Principal',
+      description: '',
+      type: AccountType.debit,
+      initialBalance: 5000.0,
+      colorValue: 0xFF1D4ED8,
+      emoji: '🏦',
+      isDefault: false,
+    );
+    await store.saveAccount(
+      name: 'Dúo Cashback',
+      description: '',
+      type: AccountType.credit,
+      initialBalance: 0.0,
+      colorValue: 0xFF1E293B,
+      emoji: '💳',
+      isDefault: true,
+      creditLimit: 15000.0,
+      cutoffDay: DateTime.now().day,
+      isDualCurrency: true,
+      hasCashback: true,
+      defaultCashbackPercent: 5.0,
+    );
+
+    final debitId = store.accounts[0].id;
+    final cardId = store.accounts[1].id;
+    final now = DateTime.now();
+
+    // Spend Q1,000 GTQ (5% = Q50 cashback GTQ) and $100 USD (5% = $5 cashback USD)
+    await store.addTransaction(
+      accountId: cardId,
+      type: TransactionType.expense,
+      originalAmount: 1000.0,
+      originalCurrency: 'GTQ',
+      categoryId: 'cat_compras',
+      categoryName: 'Compras',
+      subcategory: 'Ropa',
+      note: 'Compra Q',
+      date: DateTime(now.year, now.month, now.day, 8, 0),
+    );
+    await store.addTransaction(
+      accountId: cardId,
+      type: TransactionType.expense,
+      originalAmount: 100.0,
+      originalCurrency: 'USD',
+      categoryId: 'cat_compras',
+      categoryName: 'Compras',
+      subcategory: 'Ropa',
+      note: 'Compra USD',
+      date: DateTime(now.year, now.month, now.day, 8, 5),
+    );
+
+    var card = store.getAccountById(cardId)!;
+    expect(card.cashbackGtq, closeTo(50.0, 0.01));
+    expect(card.accumulatedCashbackUsd, closeTo(5.0, 0.01));
+
+    final payable = store.getCardPayableBalances(card);
+    expect(payable.cutoffGtq, closeTo(950.0, 0.01));
+    expect(payable.todayGtq, closeTo(950.0, 0.01));
+    expect(payable.cutoffUsd, closeTo(95.0, 0.01));
+    expect(payable.todayUsd, closeTo(95.0, 0.01));
+
+    await tester.pumpWidget(FinanzasApp(store: store));
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.text('Pagar tarjetas'));
+    await tester.pumpAndSettle();
+
+    // GTQ view shows Q950.00 (without Q50 cashback) and NO manual "Liquidar todo" button
+    expect(find.textContaining('Pagar saldo al corte (Q950.00)'), findsOneWidget);
+    expect(find.text('Liquidar todo'), findsNothing);
+
+    // Switch to USD and verify $95.00 (without $5 cashback)
+    await tester.tap(find.text('Dólares (\$)').last);
+    await tester.pumpAndSettle();
+    expect(find.textContaining('Pagar saldo al corte (\$95.00)'), findsOneWidget);
+
+    // Pay GTQ net amount (Q950.00) -> auto-applies Q50.00 GTQ cashback, leaving USD $5.00 cashback intact
+    await store.payCreditCardFromAccount(
+      creditAccountId: cardId,
+      sourceAccountId: debitId,
+      amountInPayCurrency: 950.0,
+      payCurrency: 'GTQ',
+      markCutoffPaid: true,
+    );
+    card = store.getAccountById(cardId)!;
+    expect(card.balanceGtq, closeTo(0.0, 0.01));
+    expect(card.cashbackGtq, closeTo(0.0, 0.01));
+    expect(card.currentBalanceUsd, closeTo(100.0, 0.01));
+    expect(card.accumulatedCashbackUsd, closeTo(5.0, 0.01));
+    expect(store.getAccountById(debitId)!.currentBalance, closeTo(4050.0, 0.01));
+
+    // Pay USD net amount ($95.00) -> auto-applies $5.00 USD cashback, zeroing USD debt
+    await store.payCreditCardFromAccount(
+      creditAccountId: cardId,
+      sourceAccountId: debitId,
+      amountInPayCurrency: 95.0,
+      payCurrency: 'USD',
+      markCutoffPaid: true,
+    );
+    card = store.getAccountById(cardId)!;
+    expect(card.currentBalanceUsd, closeTo(0.0, 0.01));
+    expect(card.accumulatedCashbackUsd, closeTo(0.0, 0.01));
+    expect(
+      store.getAccountById(debitId)!.currentBalance,
+      closeTo(4050.0 - 95.0 * 7.75, 0.01),
+    );
+  });
+
+  testWidgets('LoansScreen hides settled loans in Historial and filters summary by person; BudgetsScreen uses card cutoff', (WidgetTester tester) async {
+    SharedPreferences.setMockInitialValues({});
+    final store = FinanceStore();
+    await store.init();
+
+    final now = DateTime.now();
+    await store.saveAccount(
+      name: 'Tarjeta Corte 1',
+      description: '',
+      type: AccountType.credit,
+      initialBalance: 0.0,
+      colorValue: 0xFF1E293B,
+      emoji: '💳',
+      isDefault: true,
+      creditLimit: 7000.0,
+      cutoffDay: 1,
+    );
+    await store.saveBudgetLimit(
+      name: 'Límite Tarjeta',
+      monthlyLimit: 2000.0,
+      accountId: store.accounts[0].id,
+      colorValue: 0xFF1D4ED8,
+      emoji: '💳',
+    );
+    await store.addTransaction(
+      accountId: store.accounts[0].id,
+      type: TransactionType.expense,
+      originalAmount: 1645.02, // 3 x 548.34
+      originalCurrency: 'GTQ',
+      categoryId: 'cat_compras',
+      categoryName: 'Compras',
+      subcategory: 'General',
+      note: 'Compra 3 cuotas',
+      date: DateTime(now.year, now.month, 2, 10, 0),
+      installmentsTotal: 3,
+    );
+
+    // Loans: Mamita has 1 settled (Q110) and 1 active (Q138); Frank has 1 active (Q130)
+    await store.saveLoan(
+      kind: LoanKind.lent,
+      personName: 'Mamita',
+      concept: 'Pasaje xelabus',
+      principalAmount: 110.0,
+      currency: 'GTQ',
+    );
+    await store.registerLoanPayment(
+      loanId: store.loans.first.id,
+      amount: 110.0,
+    );
+    await store.saveLoan(
+      kind: LoanKind.lent,
+      personName: 'Mamita',
+      concept: 'Compras Montblanc',
+      principalAmount: 138.0,
+      currency: 'GTQ',
+    );
+    await store.saveLoan(
+      kind: LoanKind.lent,
+      personName: 'Frank',
+      concept: 'Xelabus Pasaje',
+      principalAmount: 130.0,
+      currency: 'GTQ',
+      accountId: store.accounts[0].id,
+      affectAccountBalance: true,
+    );
+
+    await tester.pumpWidget(FinanzasApp(store: store));
+    await tester.pumpAndSettle();
+
+    // Loan still counts on the card's debt (1645.02 + 130.0),
+    // but is excluded from BudgetsScreen (only 1 cuota Q548.34).
+    expect(store.accounts[0].currentBalance, closeTo(1775.02, 0.01));
+
+    // Verify BudgetsScreen counts only 1 cuota (Q548.34), not Q1,645.02 and not the Q130 loan
+    await tester.tap(find.text('Límites'));
+    await tester.pumpAndSettle();
+    expect(find.text('Q548.34'), findsOneWidget);
+    expect(find.text('Q1,645.02'), findsNothing);
+    expect(find.text('Q678.34'), findsNothing);
+
+    // Verify LoansScreen: global summary shows Q268.00 and 2 activos; settled loan hidden in Todos
+    await tester.tap(find.text('Préstamos'));
+    await tester.pumpAndSettle();
+    expect(find.text('Q268.00'), findsOneWidget);
+    expect(find.text('2 activos'), findsOneWidget);
+    expect(find.text('Pasaje xelabus'), findsNothing);
+    expect(find.text('Historial (1)'), findsOneWidget);
+
+    // Select Mamita -> summary updates to Q138.00 and 1 activos
+    await tester.tap(find.text('👤 Mamita'));
+    await tester.pumpAndSettle();
+    expect(find.text('Q138.00'), findsWidgets);
+    expect(find.text('1 activos'), findsOneWidget);
+    expect(find.text('Frank'), findsNothing);
+
+    // Open Historial tab -> shows the settled loan for Mamita
+    await tester.tap(find.text('Historial (1)'));
+    await tester.pumpAndSettle();
+    expect(find.text('Pasaje xelabus'), findsOneWidget);
+    expect(find.text('Saldado'), findsOneWidget);
   });
 }

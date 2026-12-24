@@ -23,13 +23,16 @@ class RecurringPaymentsScreen extends StatelessWidget {
     double totalExpensesGtq = 0.0;
     double totalIncomeGtq = 0.0;
     int appliedCount = 0;
+    int activeCount = 0;
 
     for (final r in payments) {
+      if (!r.isActive) continue;
+      activeCount++;
       final effective = r.netEffectiveAmount;
       final inPrimary = r.currency == 'USD' ? effective * rate : effective;
       if (r.isIncome) {
         totalIncomeGtq += inPrimary;
-      } else {
+      } else if (!r.isTransfer) {
         totalExpensesGtq += inPrimary;
       }
       if (store.isRecurringFullyDoneInRange(r, activeRange)) appliedCount++;
@@ -258,7 +261,7 @@ class RecurringPaymentsScreen extends StatelessWidget {
                                   borderRadius: BorderRadius.circular(8),
                                 ),
                                 child: Text(
-                                  '$appliedCount/${payments.length}',
+                                  '$appliedCount/$activeCount',
                                   style: const TextStyle(
                                     color: Colors.white,
                                     fontWeight: FontWeight.w700,

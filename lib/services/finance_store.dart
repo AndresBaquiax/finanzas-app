@@ -82,6 +82,87 @@ class FinanceStore extends ChangeNotifier {
 
   int _daysInMonth(int year, int month) => DateTime(year, month + 1, 0).day;
 
+  DateTime _addMonthsClamped(DateTime d, int monthsToAdd) {
+    final totalMonths = d.year * 12 + (d.month - 1) + monthsToAdd;
+    final targetYear = totalMonths ~/ 12;
+    final targetMonth = (totalMonths % 12) + 1;
+    final clampedDay = d.day.clamp(1, _daysInMonth(targetYear, targetMonth));
+    return DateTime(
+      targetYear,
+      targetMonth,
+      clampedDay,
+      d.hour,
+      d.minute,
+      d.second,
+      d.millisecond,
+      d.microsecond,
+    );
+  }
+
+  /// Returns the 1-based installment numbers of [tx] that fall within [range].
+  /// For non-installment transactions, returns `[1]` if `tx.date` is in [range].
+  List<int> installmentIndicesInRange(
+    TransactionModel tx,
+    DateTimeRange range,
+  ) {
+    if (!tx.isInstallment) {
+      return isDateInRange(tx.date, range) ? const [1] : const [];
+    }
+    final indices = <int>[];
+    for (var k = 0; k < tx.installmentsTotal; k++) {
+      final instDate = _addMonthsClamped(tx.date, k);
+      if (isDateInRange(instDate, range)) {
+        indices.add(k + 1);
+      }
+    }
+    return indices;
+  }
+
+  int _installmentCountInMonth(TransactionModel tx, DateTime month) {
+    if (!tx.isInstallment) {
+      return (tx.date.year == month.year && tx.date.month == month.month)
+          ? 1
+          : 0;
+    }
+    var count = 0;
+    for (var k = 0; k < tx.installmentsTotal; k++) {
+      final instDate = _addMonthsClamped(tx.date, k);
+      if (instDate.year == month.year && instDate.month == month.month) {
+        count++;
+      }
+    }
+    return count;
+  }
+
+  /// Returns the portion of an expense transaction [tx] attributable to [range]
+  /// or [month], splitting installment purchases across their monthly cuotas.
+  double effectiveExpenseAmountInRange(
+    TransactionModel tx, {
+    DateTimeRange? range,
+    DateTime? month,
+  }) {
+    if (tx.type != TransactionType.expense) return 0.0;
+    if (range != null) {
+      if (!tx.isInstallment) {
+        return isDateInRange(tx.date, range) ? tx.amount : 0.0;
+      }
+      final count = installmentIndicesInRange(tx, range).length;
+      if (count == 0) return 0.0;
+      return (tx.amount / tx.installmentsTotal) * count;
+    }
+    if (month != null) {
+      if (!tx.isInstallment) {
+        return (tx.date.year == month.year && tx.date.month == month.month)
+            ? tx.amount
+            : 0.0;
+      }
+      final count = _installmentCountInMonth(tx, month);
+      if (count == 0) return 0.0;
+      return (tx.amount / tx.installmentsTotal) * count;
+    }
+    return tx.amount;
+  }
+
   DateTimeRange computePeriodRange({int offset = 0, DateTime? reference}) {
     final now = reference ?? DateTime.now();
     final today = DateTime(now.year, now.month, now.day);
@@ -885,14 +966,21 @@ class FinanceStore extends ChangeNotifier {
         cashbackDeductedFromBalance: false,
       );
 
+      final cashbackEarnedOriginal = (account != null && rec.currency == 'USD')
+          ? (cashbackPercent > 0 ? rec.amount * (cashbackPercent / 100.0) : 0.0)
+          : cashbackEarned;
+      final isDualUsd =
+          (account?.isDualCurrency ?? false) && rec.currency == 'USD';
+
       _transactions.insert(0, tx);
       _applyAccountDelta(
         rec.accountId,
         TransactionType.expense,
         convertedAmount,
-        cashbackDelta: cashbackEarned,
+        cashbackDelta: isDualUsd ? cashbackEarnedOriginal : cashbackEarned,
         currency: rec.currency,
         originalAmount: rec.amount,
+        cashbackCurrency: isDualUsd ? 'USD' : _settings.primaryCurrency,
       );
     }
 
@@ -911,6 +999,7 @@ class FinanceStore extends ChangeNotifier {
     double cashbackDelta = 0.0,
     String currency = 'GTQ',
     double? originalAmount,
+    String? cashbackCurrency,
   }) {
     final idx = _accounts.indexWhere((a) => a.id == accountId);
     if (idx == -1) return;
@@ -921,10 +1010,18 @@ class FinanceStore extends ChangeNotifier {
       final rate = _settings.usdToGtqRate;
       final isUsdBucket =
           acc.isDualCurrency && currency.toUpperCase() == 'USD';
-      final nextCashback = (acc.accumulatedCashback + cashbackDelta).clamp(
-        0.0,
-        double.infinity,
-      );
+      final cbCurrency = (cashbackCurrency ?? currency).toUpperCase();
+      final isUsdCashback = acc.isDualCurrency && cbCurrency == 'USD';
+
+      var nextCbGtq = acc.cashbackGtq;
+      var nextCbUsd = acc.accumulatedCashbackUsd;
+      if (isUsdCashback) {
+        nextCbUsd = (nextCbUsd + cashbackDelta).clamp(0.0, double.infinity);
+      } else {
+        nextCbGtq = (nextCbGtq + cashbackDelta).clamp(0.0, double.infinity);
+      }
+      final nextCashback =
+          nextCbGtq + (acc.isDualCurrency ? nextCbUsd * rate : 0.0);
 
       if (type == TransactionType.expense || type == TransactionType.income) {
         final sign = type == TransactionType.expense ? 1.0 : -1.0;
@@ -948,6 +1045,8 @@ class FinanceStore extends ChangeNotifier {
           currentBalanceGtq: nextGtq,
           currentBalanceUsd: nextUsd,
           accumulatedCashback: nextCashback,
+          accumulatedCashbackGtq: nextCbGtq,
+          accumulatedCashbackUsd: nextCbUsd,
         );
       } else {
         updated = acc;
@@ -1124,6 +1223,178 @@ class FinanceStore extends ChangeNotifier {
     );
   }
 
+  int _countInstallmentsBilledByCutoff(
+    DateTime txDate,
+    int cutoffDay,
+    int installmentsTotal,
+    DateTime lastCutoff,
+  ) {
+    if (txDate.isAfter(lastCutoff)) return 0;
+    final clampedDay = cutoffDay.clamp(
+      1,
+      _daysInMonth(txDate.year, txDate.month),
+    );
+    final sameMonthCutoff = DateTime(
+      txDate.year,
+      txDate.month,
+      clampedDay,
+      23,
+      59,
+      59,
+      999,
+    );
+    final DateTime firstCutoff;
+    if (txDate.isAfter(sameMonthCutoff)) {
+      final nextMonth = DateTime(txDate.year, txDate.month + 1, 1);
+      final nextDay = cutoffDay.clamp(
+        1,
+        _daysInMonth(nextMonth.year, nextMonth.month),
+      );
+      firstCutoff = DateTime(
+        nextMonth.year,
+        nextMonth.month,
+        nextDay,
+        23,
+        59,
+        59,
+        999,
+      );
+    } else {
+      firstCutoff = sameMonthCutoff;
+    }
+    final monthsElapsed =
+        (lastCutoff.year - firstCutoff.year) * 12 +
+        (lastCutoff.month - firstCutoff.month);
+    return (monthsElapsed + 1).clamp(1, installmentsTotal);
+  }
+
+  ({double cutoff, double today}) _computeCardBucketBalances({
+    required AccountModel card,
+    required DateTime lastCutoff,
+    required double currentBucketBalance,
+    required bool isUsdBucket,
+  }) {
+    if (currentBucketBalance <= 0.005) return (cutoff: 0.0, today: 0.0);
+
+    final events =
+        <({TransactionModel tx, int index, double delta, bool isExpense})>[];
+
+    // Walk newest-first list in reverse so ties keep oldest-inserted first.
+    for (var i = _transactions.length - 1; i >= 0; i--) {
+      final tx = _transactions[i];
+      if (tx.accountId != card.id && tx.targetAccountId != card.id) {
+        continue;
+      }
+
+      if (tx.type == TransactionType.expense && tx.accountId == card.id) {
+        final txIsUsd = card.isDualCurrency && tx.originalCurrency == 'USD';
+        if (txIsUsd != isUsdBucket) continue;
+        final double delta;
+        if (isUsdBucket) {
+          delta = (tx.cashbackDeductedFromBalance && tx.amount > 0)
+              ? tx.originalAmount * (tx.netAmountAfterCashback / tx.amount)
+              : tx.originalAmount;
+        } else {
+          delta = tx.cashbackDeductedFromBalance
+              ? tx.netAmountAfterCashback
+              : tx.amount;
+        }
+        events.add((tx: tx, index: i, delta: delta, isExpense: true));
+      } else if (tx.type == TransactionType.income && tx.accountId == card.id) {
+        final txIsUsd = card.isDualCurrency && tx.originalCurrency == 'USD';
+        if (txIsUsd != isUsdBucket) continue;
+        final delta = -(isUsdBucket ? tx.originalAmount : tx.amount);
+        events.add((tx: tx, index: i, delta: delta, isExpense: false));
+      } else if (tx.type == TransactionType.transfer) {
+        if (tx.categoryId == 'cashback_settlement' &&
+            tx.accountId == card.id) {
+          if (isUsdBucket) continue;
+          events.add((tx: tx, index: i, delta: -tx.amount, isExpense: false));
+        } else if (tx.targetAccountId == card.id && tx.accountId != card.id) {
+          final txIsUsd = card.isDualCurrency && tx.originalCurrency == 'USD';
+          if (txIsUsd != isUsdBucket) continue;
+          final delta = -(isUsdBucket ? tx.originalAmount : tx.amount);
+          events.add((tx: tx, index: i, delta: delta, isExpense: false));
+        } else if (tx.accountId == card.id && tx.targetAccountId != card.id) {
+          final txIsUsd = card.isDualCurrency && tx.originalCurrency == 'USD';
+          if (txIsUsd != isUsdBucket) continue;
+          final delta = isUsdBucket ? tx.originalAmount : tx.amount;
+          events.add((tx: tx, index: i, delta: delta, isExpense: false));
+        }
+      }
+    }
+
+    events.sort((a, b) {
+      final cmp = a.tx.date.compareTo(b.tx.date);
+      if (cmp != 0) return cmp;
+      return b.index.compareTo(a.index);
+    });
+
+    var txNet = 0.0;
+    var postCutoff = 0.0;
+    for (final e in events) {
+      txNet += e.delta;
+      if (e.isExpense && e.tx.date.isAfter(lastCutoff)) {
+        postCutoff += e.delta;
+      }
+    }
+
+    var running = currentBucketBalance - txNet;
+    var accumulatedUnbilledPreCutoff = 0.0;
+    var accumulatedUnbilledAll = 0.0;
+
+    for (final e in events) {
+      running += e.delta;
+      if (e.isExpense && e.tx.isInstallment) {
+        if (e.tx.date.isAfter(lastCutoff)) {
+          accumulatedUnbilledAll += e.delta;
+        } else {
+          final billed = _countInstallmentsBilledByCutoff(
+            e.tx.date,
+            card.cutoffDay,
+            e.tx.installmentsTotal,
+            lastCutoff,
+          );
+          final unbilledCount = e.tx.installmentsTotal - billed;
+          if (unbilledCount > 0) {
+            final unbilled =
+                e.delta * (unbilledCount / e.tx.installmentsTotal);
+            accumulatedUnbilledPreCutoff += unbilled;
+            accumulatedUnbilledAll += unbilled;
+          }
+        }
+      }
+      if (e.delta < 0) {
+        final nonNegativeRunning = running < 0.0 ? 0.0 : running;
+        if (accumulatedUnbilledPreCutoff > nonNegativeRunning) {
+          accumulatedUnbilledPreCutoff = nonNegativeRunning;
+        }
+        if (accumulatedUnbilledAll > nonNegativeRunning) {
+          accumulatedUnbilledAll = nonNegativeRunning;
+        }
+      }
+    }
+
+    if (accumulatedUnbilledPreCutoff > currentBucketBalance) {
+      accumulatedUnbilledPreCutoff = currentBucketBalance;
+    }
+    if (accumulatedUnbilledAll > currentBucketBalance) {
+      accumulatedUnbilledAll = currentBucketBalance;
+    }
+
+    final cutoffBalance =
+        (currentBucketBalance - postCutoff - accumulatedUnbilledPreCutoff)
+            .clamp(0.0, currentBucketBalance);
+    final todayBalance = (currentBucketBalance - accumulatedUnbilledAll).clamp(
+      0.0,
+      currentBucketBalance,
+    );
+    return (
+      cutoff: cutoffBalance <= 0.005 ? 0.0 : cutoffBalance,
+      today: todayBalance <= 0.005 ? 0.0 : todayBalance,
+    );
+  }
+
   ({double gtq, double usd}) getCardCutoffBalances(
     AccountModel card, {
     DateTime? now,
@@ -1132,82 +1403,166 @@ class FinanceStore extends ChangeNotifier {
       return (gtq: 0.0, usd: 0.0);
     }
     final lastCutoff = getLastCutoffDate(card, now: now);
-    var postCutoffGtq = 0.0;
-    var postCutoffUsd = 0.0;
+    final gtq = _computeCardBucketBalances(
+      card: card,
+      lastCutoff: lastCutoff,
+      currentBucketBalance: card.balanceGtq,
+      isUsdBucket: false,
+    );
+    final usd = card.isDualCurrency
+        ? _computeCardBucketBalances(
+            card: card,
+            lastCutoff: lastCutoff,
+            currentBucketBalance: card.currentBalanceUsd,
+            isUsdBucket: true,
+          )
+        : (cutoff: 0.0, today: 0.0);
+    return (gtq: gtq.cutoff, usd: usd.cutoff);
+  }
 
-    for (final tx in _transactions) {
-      if (tx.accountId != card.id || tx.type != TransactionType.expense) {
-        continue;
-      }
-      if (!tx.date.isAfter(lastCutoff)) continue;
-      if (card.isDualCurrency && tx.originalCurrency == 'USD') {
-        postCutoffUsd += tx.originalAmount;
-      } else {
-        postCutoffGtq += tx.amount;
-      }
+  /// Returns the net payable balances at cutoff and today after excluding
+  /// unbilled future installments and automatically subtracting each
+  /// currency's accumulated cashback (GTQ and USD separately).
+  ({
+    double cutoffGtq,
+    double cutoffUsd,
+    double todayGtq,
+    double todayUsd,
+    double rawCutoffGtq,
+    double rawCutoffUsd,
+  }) getCardPayableBalances(AccountModel card, {DateTime? now}) {
+    if (card.type != AccountType.credit) {
+      return (
+        cutoffGtq: 0.0,
+        cutoffUsd: 0.0,
+        todayGtq: 0.0,
+        todayUsd: 0.0,
+        rawCutoffGtq: 0.0,
+        rawCutoffUsd: 0.0,
+      );
     }
+    final lastCutoff = getLastCutoffDate(card, now: now);
+    final gtq = _computeCardBucketBalances(
+      card: card,
+      lastCutoff: lastCutoff,
+      currentBucketBalance: card.balanceGtq,
+      isUsdBucket: false,
+    );
+    final usd = card.isDualCurrency
+        ? _computeCardBucketBalances(
+            card: card,
+            lastCutoff: lastCutoff,
+            currentBucketBalance: card.currentBalanceUsd,
+            isUsdBucket: true,
+          )
+        : (cutoff: 0.0, today: 0.0);
 
-    final cutoffGtq = (card.balanceGtq - postCutoffGtq).clamp(
-      0.0,
-      card.balanceGtq,
+    final cbGtq = card.cashbackGtq;
+    final cbUsd = card.isDualCurrency ? card.accumulatedCashbackUsd : 0.0;
+
+    final netCutoffGtq = (gtq.cutoff - cbGtq).clamp(0.0, gtq.cutoff);
+    final netTodayGtq = (gtq.today - cbGtq).clamp(0.0, gtq.today);
+    final netCutoffUsd = card.isDualCurrency
+        ? (usd.cutoff - cbUsd).clamp(0.0, usd.cutoff)
+        : 0.0;
+    final netTodayUsd = card.isDualCurrency
+        ? (usd.today - cbUsd).clamp(0.0, usd.today)
+        : 0.0;
+
+    return (
+      cutoffGtq: netCutoffGtq <= 0.005 ? 0.0 : netCutoffGtq,
+      cutoffUsd: netCutoffUsd <= 0.005 ? 0.0 : netCutoffUsd,
+      todayGtq: netTodayGtq <= 0.005 ? 0.0 : netTodayGtq,
+      todayUsd: netTodayUsd <= 0.005 ? 0.0 : netTodayUsd,
+      rawCutoffGtq: gtq.cutoff,
+      rawCutoffUsd: usd.cutoff,
     );
-    final cutoffUsd = (card.currentBalanceUsd - postCutoffUsd).clamp(
-      0.0,
-      card.currentBalanceUsd,
-    );
-    return (gtq: cutoffGtq, usd: cutoffUsd);
   }
 
   Future<void> liquidateCardCashback(String creditAccountId) async {
     final idx = _accounts.indexWhere((a) => a.id == creditAccountId);
     if (idx == -1) return;
     final acc = _accounts[idx];
-    if (acc.type != AccountType.credit || acc.accumulatedCashback <= 0) return;
+    if (acc.type != AccountType.credit) return;
 
-    final totalCashback = acc.accumulatedCashback;
     final rate = _settings.usdToGtqRate;
     var gtqBal = acc.balanceGtq;
     var usdBal = acc.currentBalanceUsd;
-    var remaining = totalCashback;
+    var cbGtq = acc.cashbackGtq;
+    var cbUsd = acc.isDualCurrency ? acc.accumulatedCashbackUsd : 0.0;
 
-    final usedForGtq = remaining.clamp(0.0, gtqBal);
-    gtqBal -= usedForGtq;
-    remaining -= usedForGtq;
+    if (cbGtq <= 0.005 && cbUsd <= 0.005) return;
 
-    if (remaining > 0.001 && acc.isDualCurrency && usdBal > 0 && rate > 0) {
-      final remainingUsd = remaining / rate;
-      final usedForUsd = remainingUsd.clamp(0.0, usdBal);
-      usdBal -= usedForUsd;
+    final usedGtq = cbGtq.clamp(0.0, gtqBal);
+    gtqBal -= usedGtq;
+    cbGtq -= usedGtq;
+
+    var usedUsd = 0.0;
+    if (acc.isDualCurrency && cbUsd > 0.005 && usdBal > 0.005) {
+      usedUsd = cbUsd.clamp(0.0, usdBal);
+      usdBal -= usedUsd;
+      cbUsd -= usedUsd;
     }
 
+    if (usedGtq <= 0.005 && usedUsd <= 0.005) return;
+
+    final nextCashbackTotal =
+        cbGtq + (acc.isDualCurrency ? cbUsd * rate : 0.0);
     final newTotal = (gtqBal + usdBal * rate).clamp(0.0, double.infinity);
     final updated = acc.copyWith(
       currentBalance: newTotal <= 0.01 ? 0.0 : newTotal,
       currentBalanceGtq: gtqBal <= 0.01 ? 0.0 : gtqBal,
       currentBalanceUsd: usdBal <= 0.01 ? 0.0 : usdBal,
-      accumulatedCashback: 0.0,
+      accumulatedCashback: nextCashbackTotal <= 0.005 ? 0.0 : nextCashbackTotal,
+      accumulatedCashbackGtq: cbGtq <= 0.005 ? 0.0 : cbGtq,
+      accumulatedCashbackUsd: cbUsd <= 0.005 ? 0.0 : cbUsd,
     );
 
     _accounts[idx] = updated;
     _accountById[creditAccountId] = updated;
 
-    final tx = TransactionModel(
-      id: _genId('tx_cb'),
-      accountId: creditAccountId,
-      targetAccountId: creditAccountId,
-      type: TransactionType.transfer,
-      amount: totalCashback,
-      originalAmount: totalCashback,
-      originalCurrency: _settings.primaryCurrency,
-      exchangeRateUsed: 1.0,
-      categoryId: 'cashback_settlement',
-      categoryName: 'Liquidación de Cashback',
-      subcategory: acc.name,
-      note: 'Cashback liquidado al corte (${acc.name})',
-      date: DateTime.now(),
-    );
+    final now = DateTime.now();
+    if (usedGtq > 0.005) {
+      _transactions.insert(
+        0,
+        TransactionModel(
+          id: _genId('tx_cb'),
+          accountId: creditAccountId,
+          targetAccountId: creditAccountId,
+          type: TransactionType.transfer,
+          amount: usedGtq,
+          originalAmount: usedGtq,
+          originalCurrency: _settings.primaryCurrency,
+          exchangeRateUsed: 1.0,
+          categoryId: 'cashback_settlement',
+          categoryName: 'Liquidación de Cashback',
+          subcategory: acc.name,
+          note: 'Cashback liquidado al corte (${acc.name})',
+          date: now,
+        ),
+      );
+    }
+    if (usedUsd > 0.005) {
+      _transactions.insert(
+        0,
+        TransactionModel(
+          id: _genId('tx_cb_usd'),
+          accountId: creditAccountId,
+          targetAccountId: creditAccountId,
+          type: TransactionType.transfer,
+          amount: usedUsd * rate,
+          originalAmount: usedUsd,
+          originalCurrency: 'USD',
+          exchangeRateUsed: rate,
+          categoryId: 'cashback_settlement',
+          categoryName: 'Liquidación de Cashback',
+          subcategory: acc.name,
+          note: 'Cashback USD liquidado al corte (${acc.name})',
+          date: now,
+        ),
+      );
+    }
 
-    _transactions.insert(0, tx);
     notifyListeners();
     await Future.wait([_persistAccounts(), _persistTransactions()]);
   }
@@ -1219,6 +1574,7 @@ class FinanceStore extends ChangeNotifier {
     double? amountInPayCurrency,
     String payCurrency = 'GTQ',
     bool markCutoffPaid = false,
+    bool autoApplyCashback = true,
   }) async {
     final creditAcc = getAccountById(creditAccountId);
     final sourceAcc = getAccountById(sourceAccountId);
@@ -1229,27 +1585,104 @@ class FinanceStore extends ChangeNotifier {
         (creditAcc.isDualCurrency && payCurrency.toUpperCase() == 'USD')
         ? 'USD'
         : _settings.primaryCurrency;
-    final rate = effectiveCurrency == 'USD' ? _settings.usdToGtqRate : 1.0;
+    final isUsdPay = effectiveCurrency == 'USD';
+    final rate = isUsdPay ? _settings.usdToGtqRate : 1.0;
 
     final payAmount = amountInPayCurrency ?? amountInPrimary ?? 0.0;
-    if (payAmount <= 0) return false;
+    final availableCbBefore = isUsdPay
+        ? creditAcc.accumulatedCashbackUsd
+        : creditAcc.cashbackGtq;
+    final debtBefore = isUsdPay
+        ? creditAcc.currentBalanceUsd
+        : creditAcc.balanceGtq;
+    final canCoverWithCashbackOnly =
+        autoApplyCashback && availableCbBefore > 0.005 && debtBefore > 0.005;
 
-    final primaryAmount = effectiveCurrency == 'USD'
-        ? payAmount * rate
-        : payAmount;
+    if (payAmount <= 0 && !canCoverWithCashbackOnly) return false;
 
-    _applyAccountDelta(
-      sourceAccountId,
-      TransactionType.expense,
-      primaryAmount,
-    );
-    _applyAccountDelta(
-      creditAccountId,
-      TransactionType.income,
-      primaryAmount,
-      currency: effectiveCurrency,
-      originalAmount: payAmount,
-    );
+    final now = DateTime.now();
+
+    if (payAmount > 0) {
+      final primaryAmount = isUsdPay ? payAmount * rate : payAmount;
+
+      _applyAccountDelta(
+        sourceAccountId,
+        TransactionType.expense,
+        primaryAmount,
+      );
+      _applyAccountDelta(
+        creditAccountId,
+        TransactionType.income,
+        primaryAmount,
+        currency: effectiveCurrency,
+        originalAmount: payAmount,
+      );
+
+      final tx = TransactionModel(
+        id: _genId('tx_pay'),
+        accountId: sourceAccountId,
+        targetAccountId: creditAccountId,
+        type: TransactionType.transfer,
+        amount: primaryAmount,
+        originalAmount: payAmount,
+        originalCurrency: effectiveCurrency,
+        exchangeRateUsed: rate,
+        categoryId: 'transfer_card_payment',
+        categoryName: 'Pago de Tarjeta',
+        subcategory: creditAcc.name,
+        note: isUsdPay
+            ? 'Pago USD a ${creditAcc.name} desde ${sourceAcc.name}'
+            : 'Pago a ${creditAcc.name} desde ${sourceAcc.name}',
+        date: now,
+      );
+      _transactions.insert(0, tx);
+    }
+
+    if (autoApplyCashback) {
+      final afterPayCredit = getAccountById(creditAccountId);
+      if (afterPayCredit != null) {
+        final remainingDebt = isUsdPay
+            ? afterPayCredit.currentBalanceUsd
+            : afterPayCredit.balanceGtq;
+        final availableCb = isUsdPay
+            ? afterPayCredit.accumulatedCashbackUsd
+            : afterPayCredit.cashbackGtq;
+        final cbToApply = availableCb.clamp(0.0, remainingDebt);
+
+        if (cbToApply > 0.005) {
+          final cbPrimary = isUsdPay ? cbToApply * rate : cbToApply;
+          _applyAccountDelta(
+            creditAccountId,
+            TransactionType.income,
+            cbPrimary,
+            cashbackDelta: -cbToApply,
+            currency: effectiveCurrency,
+            originalAmount: cbToApply,
+            cashbackCurrency: effectiveCurrency,
+          );
+          _transactions.insert(
+            0,
+            TransactionModel(
+              id: _genId(isUsdPay ? 'tx_cb_usd' : 'tx_cb'),
+              accountId: creditAccountId,
+              targetAccountId: creditAccountId,
+              type: TransactionType.transfer,
+              amount: cbPrimary,
+              originalAmount: cbToApply,
+              originalCurrency: effectiveCurrency,
+              exchangeRateUsed: rate,
+              categoryId: 'cashback_settlement',
+              categoryName: 'Cashback Aplicado',
+              subcategory: creditAcc.name,
+              note: isUsdPay
+                  ? 'Cashback USD descontado al pagar (${creditAcc.name})'
+                  : 'Cashback descontado al pagar (${creditAcc.name})',
+              date: now,
+            ),
+          );
+        }
+      }
+    }
 
     final updatedCredit = getAccountById(creditAccountId);
     if (updatedCredit != null) {
@@ -1257,17 +1690,30 @@ class FinanceStore extends ChangeNotifier {
       final cutoffSettled =
           cutoffRemaining.gtq <= 0.01 && cutoffRemaining.usd <= 0.01;
       final fullSettled = updatedCredit.currentBalance <= 0.01;
+      final gtqSettled = updatedCredit.balanceGtq <= 0.01;
+      final usdSettled = updatedCredit.currentBalanceUsd <= 0.01;
 
-      if (fullSettled || markCutoffPaid || cutoffSettled) {
+      if (fullSettled ||
+          gtqSettled ||
+          usdSettled ||
+          markCutoffPaid ||
+          cutoffSettled) {
         final idx = _accounts.indexWhere((a) => a.id == creditAccountId);
         if (idx != -1) {
+          final nextGtq = (fullSettled || gtqSettled)
+              ? 0.0
+              : updatedCredit.balanceGtq;
+          final nextUsd = (fullSettled || usdSettled)
+              ? 0.0
+              : updatedCredit.currentBalanceUsd;
           final nextAcc = _accounts[idx].copyWith(
-            currentBalance: fullSettled ? 0.0 : updatedCredit.currentBalance,
-            currentBalanceGtq: fullSettled ? 0.0 : updatedCredit.balanceGtq,
-            currentBalanceUsd: fullSettled
-                ? 0.0
-                : updatedCredit.currentBalanceUsd,
-            isPaidThisCycle: true,
+            currentBalance: fullSettled ? 0.0 : (nextGtq + nextUsd * rate),
+            currentBalanceGtq: nextGtq,
+            currentBalanceUsd: nextUsd,
+            isPaidThisCycle:
+                (fullSettled || markCutoffPaid || cutoffSettled)
+                ? true
+                : updatedCredit.isPaidThisCycle,
           );
           _accounts[idx] = nextAcc;
           _accountById[creditAccountId] = nextAcc;
@@ -1275,25 +1721,6 @@ class FinanceStore extends ChangeNotifier {
       }
     }
 
-    final tx = TransactionModel(
-      id: _genId('tx_pay'),
-      accountId: sourceAccountId,
-      targetAccountId: creditAccountId,
-      type: TransactionType.transfer,
-      amount: primaryAmount,
-      originalAmount: payAmount,
-      originalCurrency: effectiveCurrency,
-      exchangeRateUsed: rate,
-      categoryId: 'transfer_card_payment',
-      categoryName: 'Pago de Tarjeta',
-      subcategory: creditAcc.name,
-      note: effectiveCurrency == 'USD'
-          ? 'Pago USD a ${creditAcc.name} desde ${sourceAcc.name}'
-          : 'Pago a ${creditAcc.name} desde ${sourceAcc.name}',
-      date: DateTime.now(),
-    );
-
-    _transactions.insert(0, tx);
     notifyListeners();
     await Future.wait([_persistAccounts(), _persistTransactions()]);
     return true;
@@ -1344,11 +1771,19 @@ class FinanceStore extends ChangeNotifier {
       final targetAcc = getAccountById(targetAccountId);
       if (sourceAcc == null || targetAcc == null) return;
 
-      _applyAccountDelta(accountId, TransactionType.expense, convertedTotal);
+      _applyAccountDelta(
+        accountId,
+        TransactionType.expense,
+        convertedTotal,
+        currency: originalCurrency,
+        originalAmount: originalAmount,
+      );
       _applyAccountDelta(
         targetAccountId,
         TransactionType.income,
         convertedTotal,
+        currency: originalCurrency,
+        originalAmount: originalAmount,
       );
 
       final tx = TransactionModel(
@@ -1404,14 +1839,23 @@ class FinanceStore extends ChangeNotifier {
         cashbackPercentUsed: cashbackPercent,
         cashbackDeductedFromBalance: false,
       );
+      final isDualUsd =
+          (account?.isDualCurrency ?? false) && originalCurrency == 'USD';
+      final cashbackDeltaForAccount = isDualUsd
+          ? (cashbackPercent > 0
+                ? originalAmount * (cashbackPercent / 100.0)
+                : 0.0)
+          : cashbackEarned;
+
       _transactions.insert(0, tx);
       _applyAccountDelta(
         accountId,
         type,
         convertedTotal,
-        cashbackDelta: cashbackEarned,
+        cashbackDelta: cashbackDeltaForAccount,
         currency: originalCurrency,
         originalAmount: originalAmount,
+        cashbackCurrency: isDualUsd ? 'USD' : _settings.primaryCurrency,
       );
     }
 
@@ -1448,16 +1892,27 @@ class FinanceStore extends ChangeNotifier {
         originalAmount: oldTx.originalAmount,
       );
     } else if (oldTx.type == TransactionType.expense) {
+      final oldAcc = getAccountById(oldTx.accountId);
+      final oldIsDualUsd =
+          (oldAcc?.isDualCurrency ?? false) &&
+          oldTx.originalCurrency == 'USD';
       final revertAmount = oldTx.cashbackDeductedFromBalance
           ? oldTx.netAmountAfterCashback
           : oldTx.amount;
+      final revertOriginalAmount =
+          (oldTx.cashbackDeductedFromBalance && oldTx.amount > 0)
+          ? oldTx.originalAmount * (oldTx.netAmountAfterCashback / oldTx.amount)
+          : oldTx.originalAmount;
       _applyAccountDelta(
         oldTx.accountId,
         TransactionType.income,
         revertAmount,
-        cashbackDelta: -oldTx.cashbackEarned,
+        cashbackDelta: -(oldIsDualUsd
+            ? oldTx.cashbackEarnedOriginal
+            : oldTx.cashbackEarned),
         currency: oldTx.originalCurrency,
-        originalAmount: oldTx.originalAmount,
+        originalAmount: revertOriginalAmount,
+        cashbackCurrency: oldIsDualUsd ? 'USD' : _settings.primaryCurrency,
       );
     }
 
@@ -1502,14 +1957,23 @@ class FinanceStore extends ChangeNotifier {
       cashbackDeductedFromBalance: false,
     );
 
+    final updatedIsDualUsd =
+        (account?.isDualCurrency ?? false) && originalCurrency == 'USD';
+    final updatedCashbackDelta = updatedIsDualUsd
+        ? (cashbackPercent > 0
+              ? originalAmount * (cashbackPercent / 100.0)
+              : 0.0)
+        : cashbackEarned;
+
     _transactions[idx] = updatedTx;
     _applyAccountDelta(
       accountId,
       updatedTx.type,
       convertedTotal,
-      cashbackDelta: cashbackEarned,
+      cashbackDelta: updatedCashbackDelta,
       currency: originalCurrency,
       originalAmount: originalAmount,
+      cashbackCurrency: updatedIsDualUsd ? 'USD' : _settings.primaryCurrency,
     );
 
     _transactions.sort((a, b) => b.date.compareTo(a.date));
@@ -1523,17 +1987,27 @@ class FinanceStore extends ChangeNotifier {
     final tx = _transactions[idx];
 
     if (tx.categoryId == 'cashback_settlement') {
+      final cbAcc = getAccountById(tx.accountId);
+      final isDualUsdCb =
+          (cbAcc?.isDualCurrency ?? false) && tx.originalCurrency == 'USD';
       _applyAccountDelta(
         tx.accountId,
         TransactionType.expense,
         tx.amount,
-        cashbackDelta: tx.amount,
+        cashbackDelta: isDualUsdCb ? tx.originalAmount : tx.amount,
         currency: tx.originalCurrency,
         originalAmount: tx.originalAmount,
+        cashbackCurrency: isDualUsdCb ? 'USD' : _settings.primaryCurrency,
       );
     } else if (tx.type == TransactionType.transfer &&
         tx.targetAccountId != null) {
-      _applyAccountDelta(tx.accountId, TransactionType.income, tx.amount);
+      _applyAccountDelta(
+        tx.accountId,
+        TransactionType.income,
+        tx.amount,
+        currency: tx.originalCurrency,
+        originalAmount: tx.originalAmount,
+      );
       _applyAccountDelta(
         tx.targetAccountId!,
         TransactionType.expense,
@@ -1542,16 +2016,26 @@ class FinanceStore extends ChangeNotifier {
         originalAmount: tx.originalAmount,
       );
     } else if (tx.type == TransactionType.expense) {
+      final expAcc = getAccountById(tx.accountId);
+      final isDualUsdExp =
+          (expAcc?.isDualCurrency ?? false) && tx.originalCurrency == 'USD';
       final revertAmount = tx.cashbackDeductedFromBalance
           ? tx.netAmountAfterCashback
           : tx.amount;
+      final revertOriginalAmount =
+          (tx.cashbackDeductedFromBalance && tx.amount > 0)
+          ? tx.originalAmount * (tx.netAmountAfterCashback / tx.amount)
+          : tx.originalAmount;
       _applyAccountDelta(
         tx.accountId,
         TransactionType.income,
         revertAmount,
-        cashbackDelta: -tx.cashbackEarned,
+        cashbackDelta: -(isDualUsdExp
+            ? tx.cashbackEarnedOriginal
+            : tx.cashbackEarned),
         currency: tx.originalCurrency,
-        originalAmount: tx.originalAmount,
+        originalAmount: revertOriginalAmount,
+        cashbackCurrency: isDualUsdExp ? 'USD' : _settings.primaryCurrency,
       );
     } else if (tx.type == TransactionType.income) {
       _applyAccountDelta(
@@ -1564,6 +2048,26 @@ class FinanceStore extends ChangeNotifier {
     }
 
     _transactions.removeAt(idx);
+
+    if (tx.categoryId == 'transfer_card_payment' &&
+        tx.targetAccountId != null) {
+      final updatedCredit = getAccountById(tx.targetAccountId);
+      if (updatedCredit != null &&
+          updatedCredit.type == AccountType.credit &&
+          updatedCredit.isPaidThisCycle) {
+        final cutoffRemaining = getCardCutoffBalances(updatedCredit);
+        if (cutoffRemaining.gtq > 0.01 || cutoffRemaining.usd > 0.01) {
+          final accIdx = _accounts.indexWhere(
+            (a) => a.id == tx.targetAccountId,
+          );
+          if (accIdx != -1) {
+            final resetAcc = _accounts[accIdx].copyWith(isPaidThisCycle: false);
+            _accounts[accIdx] = resetAcc;
+            _accountById[tx.targetAccountId!] = resetAcc;
+          }
+        }
+      }
+    }
     notifyListeners();
     await Future.wait([_persistAccounts(), _persistTransactions()]);
   }
@@ -1964,7 +2468,13 @@ class FinanceStore extends ChangeNotifier {
           date: DateTime.now(),
         );
         _transactions.insert(0, tx);
-        _applyAccountDelta(accountId, txType, converted);
+        _applyAccountDelta(
+          accountId,
+          txType,
+          converted,
+          currency: currency,
+          originalAmount: principalAmount,
+        );
       }
     }
 
@@ -2029,7 +2539,13 @@ class FinanceStore extends ChangeNotifier {
         date: DateTime.now(),
       );
       _transactions.insert(0, tx);
-      _applyAccountDelta(accountId, txType, converted);
+      _applyAccountDelta(
+        accountId,
+        txType,
+        converted,
+        currency: loan.currency,
+        originalAmount: amount,
+      );
     }
 
     notifyListeners();
@@ -2066,19 +2582,17 @@ class FinanceStore extends ChangeNotifier {
     var sum = 0.0;
     for (final tx in _transactions) {
       if (tx.type != TransactionType.expense) continue;
-      if (effectiveRange != null) {
-        if (!isDateInRange(tx.date, effectiveRange)) continue;
-      } else if (month != null) {
-        if (tx.date.year != month.year || tx.date.month != month.month) {
-          continue;
-        }
-      }
+      if (tx.categoryId == 'cat_loan') continue;
       if (filterAcc != null && tx.accountId != filterAcc) continue;
       if (filterCat != null && tx.categoryId != filterCat) continue;
       if (filterSub != null && tx.subcategory.toLowerCase() != filterSub) {
         continue;
       }
-      sum += tx.amount;
+      sum += effectiveExpenseAmountInRange(
+        tx,
+        range: effectiveRange,
+        month: effectiveRange == null ? month : null,
+      );
     }
     return sum;
   }
@@ -2112,13 +2626,7 @@ class FinanceStore extends ChangeNotifier {
     for (final tx in _transactions) {
       if (tx.type != TransactionType.expense) continue;
       if (accountId != null && tx.accountId != accountId) continue;
-      if (range != null) {
-        if (!isDateInRange(tx.date, range)) continue;
-      } else if (month != null &&
-          (tx.date.year != month.year || tx.date.month != month.month)) {
-        continue;
-      }
-      sum += tx.amount;
+      sum += effectiveExpenseAmountInRange(tx, range: range, month: month);
     }
     return sum;
   }
@@ -2143,13 +2651,14 @@ class FinanceStore extends ChangeNotifier {
             ? newAmount * (tx.cashbackPercentUsed / 100.0)
             : tx.cashbackEarned;
 
+        final acc = getAccountById(tx.accountId);
         final cbDelta = newCashback - tx.cashbackEarned;
-        if (cbDelta.abs() > 0.0001) {
+        if (cbDelta.abs() > 0.0001 &&
+            !(acc != null && acc.type == AccountType.credit && acc.isDualCurrency)) {
           cashbackDeltaByAccount[tx.accountId] =
               (cashbackDeltaByAccount[tx.accountId] ?? 0.0) + cbDelta;
         }
 
-        final acc = getAccountById(tx.accountId);
         if (acc != null &&
             acc.type == AccountType.credit &&
             !acc.isDualCurrency) {
@@ -2168,21 +2677,23 @@ class FinanceStore extends ChangeNotifier {
 
       _accounts = _accounts.map((acc) {
         if (acc.type == AccountType.credit) {
-          final cbDelta = cashbackDeltaByAccount[acc.id] ?? 0.0;
-          final nextCb = (acc.accumulatedCashback + cbDelta).clamp(
-            0.0,
-            double.infinity,
-          );
           if (acc.isDualCurrency) {
             final total = (acc.balanceGtq + acc.currentBalanceUsd * rate).clamp(
               0.0,
               double.infinity,
             );
+            final nextCbTotal =
+                acc.cashbackGtq + acc.accumulatedCashbackUsd * rate;
             return acc.copyWith(
               currentBalance: total,
-              accumulatedCashback: nextCb,
+              accumulatedCashback: nextCbTotal,
             );
           } else {
+            final cbDelta = cashbackDeltaByAccount[acc.id] ?? 0.0;
+            final nextCb = (acc.cashbackGtq + cbDelta).clamp(
+              0.0,
+              double.infinity,
+            );
             final gtqDelta = nonDualCreditDeltaByAccount[acc.id] ?? 0.0;
             final nextGtq = (acc.balanceGtq + gtqDelta).clamp(
               0.0,
@@ -2192,6 +2703,7 @@ class FinanceStore extends ChangeNotifier {
               currentBalance: nextGtq,
               currentBalanceGtq: nextGtq,
               accumulatedCashback: nextCb,
+              accumulatedCashbackGtq: nextCb,
             );
           }
         }

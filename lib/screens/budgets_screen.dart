@@ -215,16 +215,26 @@ class _BudgetsScreenState extends State<BudgetsScreen> {
     String currency,
   ) {
     final store = widget.store;
+    final cat = store.getCategoryById(budget.categoryId);
+    final acc = store.getAccountById(budget.accountId);
+    final isCardCutoffScoped =
+        acc != null &&
+        acc.type == AccountType.credit &&
+        store.settings.periodMode != 'custom_range';
+    final effectiveRange = isCardCutoffScoped
+        ? store.computeCutoffCycleRange(
+            acc.cutoffDay,
+            offset: store.periodOffset,
+          )
+        : store.activeDateRange;
     final spent = store.calculateBudgetSpent(
       budget,
-      range: store.activeDateRange,
+      range: effectiveRange,
     );
     final limit = budget.monthlyLimit;
     final exceeded = spent > limit;
     final remaining = limit - spent;
     final ratio = limit > 0 ? (spent / limit).clamp(0.0, 1.0) : 0.0;
-    final cat = store.getCategoryById(budget.categoryId);
-    final acc = store.getAccountById(budget.accountId);
 
     final palette = context.palette;
     final statusColor = exceeded
@@ -253,54 +263,74 @@ class _BudgetsScreenState extends State<BudgetsScreen> {
     }
 
     return Card(
-      child: Padding(
-        padding: const EdgeInsets.all(14),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Row(
-              children: [
-                Container(
-                  width: 36,
-                  height: 36,
-                  alignment: Alignment.center,
-                  decoration: BoxDecoration(
-                    color: Color(budget.colorValue).withValues(alpha: 0.14),
-                    borderRadius: BorderRadius.circular(9),
+      clipBehavior: Clip.antiAlias,
+      child: InkWell(
+        onTap: () => _showBudgetBreakdownSheet(
+          context,
+          budget,
+          effectiveRange,
+          spent,
+          currency,
+        ),
+        child: Padding(
+          padding: const EdgeInsets.all(14),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                children: [
+                  Container(
+                    width: 36,
+                    height: 36,
+                    alignment: Alignment.center,
+                    decoration: BoxDecoration(
+                      color: Color(budget.colorValue).withValues(alpha: 0.14),
+                      borderRadius: BorderRadius.circular(9),
+                    ),
+                    child: Text(
+                      budget.emoji,
+                      style: const TextStyle(fontSize: 18),
+                    ),
                   ),
-                  child: Text(
-                    budget.emoji,
-                    style: const TextStyle(fontSize: 18),
-                  ),
-                ),
-                const SizedBox(width: 10),
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        budget.name,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: const TextStyle(
-                          fontWeight: FontWeight.w700,
-                          fontSize: 14,
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          budget.name,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(
+                            fontWeight: FontWeight.w700,
+                            fontSize: 14,
+                          ),
                         ),
-                      ),
-                      Text(
-                        scopeSubtitle,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: TextStyle(
-                          fontSize: 11.5,
-                          color: Theme.of(
-                            context,
-                          ).colorScheme.onSurface.withValues(alpha: 0.55),
+                        Text(
+                          scopeSubtitle,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            fontSize: 11.5,
+                            color: Theme.of(
+                              context,
+                            ).colorScheme.onSurface.withValues(alpha: 0.55),
+                          ),
                         ),
-                      ),
-                    ],
+                        if (isCardCutoffScoped)
+                          Text(
+                            'Corte: ${CurrencyFormatter.formatShortDate(effectiveRange.start)} - ${CurrencyFormatter.formatShortDate(effectiveRange.end)}',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              fontSize: 10.5,
+                              fontWeight: FontWeight.w600,
+                              color: palette.accent,
+                            ),
+                          ),
+                      ],
+                    ),
                   ),
-                ),
                 Container(
                   padding: const EdgeInsets.symmetric(
                     horizontal: 8,
@@ -385,6 +415,157 @@ class _BudgetsScreenState extends State<BudgetsScreen> {
               ],
             ),
           ],
+        ),
+        ),
+      ),
+    );
+  }
+
+  void _showBudgetBreakdownSheet(
+    BuildContext context,
+    BudgetLimitModel budget,
+    DateTimeRange effectiveRange,
+    double totalSpent,
+    String currency,
+  ) {
+    final store = widget.store;
+    final filterAcc = budget.accountId != null && budget.accountId!.isNotEmpty
+        ? budget.accountId
+        : null;
+    final filterCat = budget.categoryId != null && budget.categoryId!.isNotEmpty
+        ? budget.categoryId
+        : null;
+    final filterSub =
+        budget.subcategory != null && budget.subcategory!.isNotEmpty
+        ? budget.subcategory!.toLowerCase()
+        : null;
+
+    final items = <({
+      String title,
+      String subtitle,
+      double countedAmount,
+    })>[];
+
+    for (final tx in store.transactions) {
+      if (tx.type.name != 'expense') continue;
+      if (tx.categoryId == 'cat_loan') continue;
+      if (filterAcc != null && tx.accountId != filterAcc) continue;
+      if (filterCat != null && tx.categoryId != filterCat) continue;
+      if (filterSub != null && tx.subcategory.toLowerCase() != filterSub) {
+        continue;
+      }
+      final counted = store.effectiveExpenseAmountInRange(
+        tx,
+        range: effectiveRange,
+      );
+      if (counted <= 0) continue;
+      final label = tx.note.isNotEmpty
+          ? tx.note
+          : (tx.subcategory.isNotEmpty
+                ? '${tx.categoryName} • ${tx.subcategory}'
+                : tx.categoryName);
+      final indices = tx.isInstallment
+          ? store.installmentIndicesInRange(tx, effectiveRange)
+          : const <int>[];
+      final instText = indices.isNotEmpty
+          ? ' • Cuota ${indices.first}/${tx.installmentsTotal}'
+          : '';
+      items.add((
+        title: label,
+        subtitle:
+            '${CurrencyFormatter.formatShortDate(tx.date)} • ${tx.categoryName}$instText',
+        countedAmount: counted,
+      ));
+    }
+
+    showModalBottomSheet(
+      context: context,
+      isScrollControlled: true,
+      builder: (ctx) => SafeArea(
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(16, 16, 16, 20),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                budget.name,
+                style: const TextStyle(
+                  fontSize: 16,
+                  fontWeight: FontWeight.w800,
+                ),
+              ),
+              const SizedBox(height: 2),
+              Text(
+                'Período: ${CurrencyFormatter.formatShortDate(effectiveRange.start)} - ${CurrencyFormatter.formatShortDate(effectiveRange.end)} • Total: ${CurrencyFormatter.format(totalSpent, currency: currency)}',
+                style: TextStyle(
+                  fontSize: 11.5,
+                  color: context.palette.textMuted,
+                ),
+              ),
+              const SizedBox(height: 12),
+              if (items.isEmpty)
+                Padding(
+                  padding: const EdgeInsets.symmetric(vertical: 20),
+                  child: Center(
+                    child: Text(
+                      'No hay gastos en este período.',
+                      style: TextStyle(
+                        fontSize: 12.5,
+                        color: context.palette.textMuted,
+                      ),
+                    ),
+                  ),
+                )
+              else
+                ConstrainedBox(
+                  constraints: BoxConstraints(
+                    maxHeight: MediaQuery.of(ctx).size.height * 0.5,
+                  ),
+                  child: ListView.separated(
+                    shrinkWrap: true,
+                    itemCount: items.length,
+                    separatorBuilder: (_, _) => const Divider(height: 1),
+                    itemBuilder: (_, i) {
+                      final item = items[i];
+                      return ListTile(
+                        dense: true,
+                        contentPadding: EdgeInsets.zero,
+                        title: Text(
+                          item.title,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(
+                            fontSize: 12.5,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                        subtitle: Text(
+                          item.subtitle,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            fontSize: 11,
+                            color: context.palette.textMuted,
+                          ),
+                        ),
+                        trailing: Text(
+                          CurrencyFormatter.format(
+                            item.countedAmount,
+                            currency: currency,
+                          ),
+                          style: TextStyle(
+                            fontSize: 12.5,
+                            fontWeight: FontWeight.w700,
+                            color: context.palette.expense,
+                          ),
+                        ),
+                      );
+                    },
+                  ),
+                ),
+            ],
+          ),
         ),
       ),
     );

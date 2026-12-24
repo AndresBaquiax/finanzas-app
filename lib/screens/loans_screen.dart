@@ -30,12 +30,26 @@ class _LoansScreenState extends State<LoansScreen> {
       _selectedPerson = null;
     }
 
+    final personScopedLoans = _selectedPerson == null
+        ? allLoans
+        : allLoans
+              .where(
+                (l) =>
+                    l.personName.toLowerCase() ==
+                    _selectedPerson!.toLowerCase(),
+              )
+              .toList(growable: false);
+
     double totalToCollectGtq = 0.0;
     double totalToPayGtq = 0.0;
     int activeLoansCount = 0;
+    int settledLoansCount = 0;
 
-    for (final loan in allLoans) {
-      if (loan.isSettled) continue;
+    for (final loan in personScopedLoans) {
+      if (loan.isSettled) {
+        settledLoansCount++;
+        continue;
+      }
       activeLoansCount++;
       final rem = loan.remainingAmount;
       final inPrimary = loan.currency == 'USD' ? rem * rate : rem;
@@ -46,11 +60,7 @@ class _LoansScreenState extends State<LoansScreen> {
       }
     }
 
-    final filteredLoans = allLoans.where((l) {
-      if (_selectedPerson != null &&
-          l.personName.toLowerCase() != _selectedPerson!.toLowerCase()) {
-        return false;
-      }
+    final filteredLoans = personScopedLoans.where((l) {
       if (_statusFilter == 'lent') {
         return l.kind == LoanKind.lent && !l.isSettled;
       }
@@ -60,7 +70,8 @@ class _LoansScreenState extends State<LoansScreen> {
       if (_statusFilter == 'settled') {
         return l.isSettled;
       }
-      return true;
+      // 'all' only shows active (unpaid) loans; paid loans move to Historial
+      return !l.isSettled;
     }).toList(growable: false);
 
     return Scaffold(
@@ -200,7 +211,12 @@ class _LoansScreenState extends State<LoansScreen> {
                       const SizedBox(width: 6),
                       _filterChip('Me prestaron (Debo)', 'borrowed'),
                       const SizedBox(width: 6),
-                      _filterChip('Saldados', 'settled'),
+                      _filterChip(
+                        settledLoansCount > 0
+                            ? 'Historial ($settledLoansCount)'
+                            : 'Historial',
+                        'settled',
+                      ),
                     ],
                   ),
                 ),
@@ -260,7 +276,9 @@ class _LoansScreenState extends State<LoansScreen> {
                       padding: const EdgeInsets.all(24),
                       child: Center(
                         child: Text(
-                          'No hay préstamos con el filtro seleccionado.',
+                          _statusFilter == 'settled'
+                              ? 'Aún no hay préstamos pagados en el historial.'
+                              : 'No hay préstamos activos con el filtro seleccionado.',
                           style: TextStyle(
                             fontSize: 12,
                             color: context.palette.textMuted,

@@ -77,6 +77,8 @@ class AccountModel {
   final double defaultCashbackPercent; // "% en todo lo demás"
   final List<CashbackRule> cashbackRules;
   final double accumulatedCashback;
+  final double? accumulatedCashbackGtq;
+  final double accumulatedCashbackUsd;
   final String cardLast4Digits;
 
   const AccountModel({
@@ -102,10 +104,13 @@ class AccountModel {
     this.defaultCashbackPercent = 0.0,
     this.cashbackRules = const [],
     this.accumulatedCashback = 0.0,
+    this.accumulatedCashbackGtq,
+    this.accumulatedCashbackUsd = 0.0,
     this.cardLast4Digits = '',
   });
 
   double get balanceGtq => currentBalanceGtq ?? currentBalance;
+  double get cashbackGtq => accumulatedCashbackGtq ?? accumulatedCashback;
 
   double get availableCredit {
     if (type != AccountType.credit) return 0.0;
@@ -171,6 +176,8 @@ class AccountModel {
     double? defaultCashbackPercent,
     List<CashbackRule>? cashbackRules,
     double? accumulatedCashback,
+    double? accumulatedCashbackGtq,
+    double? accumulatedCashbackUsd,
     String? cardLast4Digits,
   }) {
     return AccountModel(
@@ -197,6 +204,10 @@ class AccountModel {
           defaultCashbackPercent ?? this.defaultCashbackPercent,
       cashbackRules: cashbackRules ?? this.cashbackRules,
       accumulatedCashback: accumulatedCashback ?? this.accumulatedCashback,
+      accumulatedCashbackGtq:
+          accumulatedCashbackGtq ?? this.accumulatedCashbackGtq,
+      accumulatedCashbackUsd:
+          accumulatedCashbackUsd ?? this.accumulatedCashbackUsd,
       cardLast4Digits: cardLast4Digits ?? this.cardLast4Digits,
     );
   }
@@ -225,6 +236,8 @@ class AccountModel {
       'defaultCashbackPercent': defaultCashbackPercent,
       'cashbackRules': cashbackRules.map((r) => r.toJson()).toList(),
       'accumulatedCashback': accumulatedCashback,
+      'accumulatedCashbackGtq': accumulatedCashbackGtq,
+      'accumulatedCashbackUsd': accumulatedCashbackUsd,
       'cardLast4Digits': cardLast4Digits,
     };
   }
@@ -264,6 +277,10 @@ class AccountModel {
           const [],
       accumulatedCashback:
           (json['accumulatedCashback'] as num?)?.toDouble() ?? 0.0,
+      accumulatedCashbackGtq:
+          (json['accumulatedCashbackGtq'] as num?)?.toDouble(),
+      accumulatedCashbackUsd:
+          (json['accumulatedCashbackUsd'] as num?)?.toDouble() ?? 0.0,
       cardLast4Digits: (json['cardLast4Digits'] as String?) ?? '',
     );
   }

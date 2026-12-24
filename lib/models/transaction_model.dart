@@ -54,6 +54,16 @@ class TransactionModel {
   double get netAmountAfterCashback =>
       (amount - cashbackEarned).clamp(0.0, double.infinity);
 
+  double get cashbackEarnedOriginal {
+    if (originalCurrency == 'USD') {
+      if (cashbackPercentUsed > 0) {
+        return originalAmount * (cashbackPercentUsed / 100.0);
+      }
+      return exchangeRateUsed > 0 ? (cashbackEarned / exchangeRateUsed) : 0.0;
+    }
+    return cashbackEarned;
+  }
+
   TransactionModel copyWith({
     String? id,
     String? accountId,
